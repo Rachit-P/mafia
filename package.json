@@ -1,0 +1,20 @@
+{
+  "name": "mafia",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mafia, the way Silicon Valley plays it: one narrator, a table of liars, any browser",
+  "scripts": {
+    "test": "node --test tests/engine.test.mjs",
+    "test:online": "node --test tests/rules.test.mjs && playwright test --trace off",
+    "test:emu": "firebase emulators:exec --only auth,database --project demo-mafia \"npm run test:online\"",
+    "dev": "firebase emulators:exec --only auth,database --project demo-mafia \"node tests/serve.mjs\"",
+    "bundle": "esbuild tests/vendor-entry.js --bundle --format=esm --minify --outfile=public/vendor/firebase.bundle.js"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "6.0.0",
+    "@playwright/test": "1.63.0",
+    "esbuild": "0.28.2",
+    "firebase": "13.5.1"
+  }
+}

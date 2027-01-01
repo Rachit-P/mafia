@@ -1,0 +1,116 @@
+// A full game in real browsers: one narrator and five players against the emulators.
+import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const EMU = `http://${process.env.FIREBASE_DATABASE_EMULATOR_HOST || '127.0.0.1:9000'}`;
+const NS = 'ns=demo-mafia-default-rtdb', OWNER = { Authorization: 'Bearer owner' };
+const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }) : null);
+
+test.beforeAll(async () => {
+  const rules = readFileSync(new URL('../../database.rules.json', import.meta.url), 'utf8');
+  expect((await fetch(`${EMU}/.settings/rules.json?${NS}`, { method: 'PUT', headers: OWNER, body: rules })).ok).toBe(true);
+  await fetch(`${EMU}/.json?${NS}`, { method: 'DELETE', headers: OWNER });
+});
+
+test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
+  const problems = [];
+  const open = async (label, path = '/') => {
+    const page = await (await browser.newContext()).newPage();
+    page.on('pageerror', (e) => problems.push(`${label}: ${e.message}`));
+    page.on('console', (m) => { if (/Content Security Policy|permission_denied/i.test(m.text())) problems.push(`${label}: ${m.text()}`); });
+    page.on('dialog', (d) => d.accept());
+    await page.goto(path);
+    await expect(page.getByLabel('Your name')).toBeVisible();
+    return page;
+  };
+  const nan = await open('narrator');
+  await shot(nan, '1-home');
+  await nan.getByLabel('Your name').fill('Nan');
+  await nan.getByRole('button', { name: 'Narrate a new game' }).click();
+  const code = await nan.locator('.roomcode').textContent();
+
+  const names = ['Ann', 'Ben', 'Cleo', 'Dev', 'Ann'];
+  const pages = await Promise.all(names.map((n) => open(n, `/?room=${code}`)));
+  for (let i = 0; i < 5; i++) {
+    await pages[i].getByLabel('Your name').fill(names[i]);
+    await pages[i].getByRole('button', { name: 'Join the table' }).click();
+    await expect(pages[i].getByText('Waiting for Nan')).toBeVisible();
+    if (i === 2) await shot(nan, '2-lobby');
+    await nan.getByRole('button', { name: 'Let in' }).click();
+    await expect(pages[i].getByText('At the table')).toBeVisible();
+  }
+  await expect(nan.getByText('Ann 2')).toBeVisible();          // same name, told apart
+  const deal = nan.getByRole('button', { name: 'Deal the cards' });
+  await expect(deal).toBeEnabled(); await deal.click();
+
+  // everyone holds their card up; the page reveals it only while held
+  const by = {}; const town = [];
+  const label = ['Ann', 'Ben', 'Cleo', 'Dev', 'Ann 2'];
+  for (let i = 0; i < 5; i++) {
+    const card = pages[i].locator('#card');
+    await card.hover(); await pages[i].mouse.down();
+    const role = (await card.locator('.role').textContent()).toLowerCase();
+    if (role === 'mafia') await shot(pages[i], '3-card');
+    await pages[i].mouse.up();
+    await expect(card.locator('.role')).toHaveCount(0);
+    const who = { page: pages[i], name: label[i], seat: (p) => p.locator('button.seat').filter({ has: p.locator(`b:text-matches("^${label[i]}( \\\\(you\\\\))?$")`) }) };
+    if (role === 'townsperson') town.push(who); else by[role] = who;
+    await pages[i].getByRole('button', { name: 'seen my card' }).click();
+  }
+  expect(town).toHaveLength(3 - 1 + 0); expect(Object.keys(by).sort()).toEqual(['angel', 'mafia', 'sheriff']);
+  const [victim, other] = town;
+
+  // night 1
+  await expect(by.mafia.page.getByText('Pick your target')).toBeVisible();
+  await expect(victim.page.getByText('Eyes down')).toBeVisible();
+  await expect(victim.page.locator('button.seat')).toHaveCount(0);
+  await shot(victim.page, '4-asleep'); await shot(by.mafia.page, '5-mafia'); await shot(nan, '6-narrator');
+  await victim.seat(by.mafia.page).click();
+  await other.seat(by.angel.page).click();
+  await by.mafia.seat(by.sheriff.page).click();
+  await expect(by.sheriff.page.getByText(`${by.mafia.name} is mafia.`)).toBeVisible();
+
+  // morning: the dead see every card, the living see none
+  await expect(victim.page.getByText('You\u2019re dead')).toBeVisible();
+  await expect(victim.page.getByText('Sheriff', { exact: true })).toBeVisible();
+  await expect(other.page.locator('.seat', { hasText: 'Murdered' })).toHaveCount(1);
+  await expect(other.page.locator('.seats')).not.toContainText(/Mafia|Sheriff|Angel/);
+  await shot(other.page, '7-day'); 
+
+  // narrator and a player both reload mid-game
+  await nan.reload(); await expect(nan.getByText('Read this out')).toBeVisible();
+  await by.sheriff.page.reload(); await expect(by.sheriff.page.getByRole('button', { name: 'name names' })).toBeVisible();
+
+  // a majority ends the argument
+  for (const w of [by.mafia, by.angel, by.sheriff]) await w.page.getByRole('button', { name: 'name names' }).click();
+  const living = [by.mafia, by.angel, by.sheriff, other];
+  for (const w of living) {
+    await expect(w.page.getByText('Pick two people')).toBeVisible();
+    await by.mafia.seat(w.page).click(); await other.seat(w.page).click();
+    if (w === by.angel) await shot(w.page, '8-ballot');
+    await w.page.getByRole('button', { name: 'Hand in your ballot' }).click();
+  }
+  for (let i = 0; i < 2; i++) {
+    const rest = async (w) => { const b = w.page.getByRole('button', { name: 'I rest my case' }); await b.waitFor({ timeout: 14000 }); await b.click(); };
+    await Promise.any([rest(by.mafia), rest(other)]);
+  }
+  for (const w of [by.angel, by.sheriff]) {
+    await expect(w.page.getByText('Tap the person you want dead')).toBeVisible();
+    if (w === by.sheriff) await shot(w.page, '9-vote');
+    await by.mafia.seat(w.page).click();
+  }
+  for (const pg of [...pages, nan]) await expect(pg.getByRole('heading', { name: 'The town wins' })).toBeVisible();
+  await shot(nan, '10-over');
+  await expect(other.page.getByText('What happened while you slept')).toBeVisible();
+
+  // another round at the same table
+  await nan.getByRole('button', { name: 'Back to the lobby' }).click();
+  await expect(other.page.getByText('At the table: 5')).toBeVisible();
+  await expect(deal).toBeEnabled(); await deal.click();
+  await expect(other.page.locator('#card')).toBeVisible();
+  await other.page.getByRole('button', { name: 'Leave the table' }).click();
+  await expect(nan.getByText(/left town/).first()).toBeAttached();
+  await nan.getByRole('button', { name: 'Close the table' }).click();
+  await expect(by.angel.page.getByText('You\u2019re no longer at this table.')).toBeVisible();
+  expect(problems.filter((x) => !/permission_denied/i.test(x))).toEqual([]);
+});

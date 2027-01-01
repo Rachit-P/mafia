@@ -50,6 +50,7 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 let db, me, code = null, unsubs = [], offset = 0;
 let screen = 'home';                       // home | wait | room | msg
 let message = '';
+let pin = '';                             // narrator only
 let meta = null, players = {}, presence = {}, requests = {}, pub = null, priv = null;
 let sent = {}, ballot = [], peek = false;  // my latest choice, half-filled ballot, card held up
 let engine = null, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
@@ -60,8 +61,9 @@ const nameOf = (id) => (pub && pub.players.find((x) => x.id === id) || {}).name 
 const ticker = new Worker(new URL('ticker.js', import.meta.url));
 
 // ---------- connect ----------
-start();
 function start() {
+  // Never run inside someone else's page, where clicks could be hijacked.
+  if (window.top !== window.self) { screen = 'msg'; message = 'Open Mafia in its own tab to play.'; return render(); }
   let config = firebaseConfig;
   if (!config.apiKey) {
     if (!IS_LOCAL) { screen = 'msg'; message = 'This copy of the game isn\u2019t connected to a database yet. Add the Firebase settings in firebase-config.js.'; return render(); }
@@ -96,7 +98,7 @@ async function boot() {
 
 // ---------- rooms ----------
 function myName() {
-  const n = $('name').value.trim().replace(/\s+/g, ' ').slice(0, 20);
+  const n = $('name').value.replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().replace(/\s+/g, ' ').slice(0, 20);
   if (!n) { toast('Enter your name first.'); $('name').focus(); return null; }
   store.set('name', n);
   return n;
@@ -104,16 +106,18 @@ function myName() {
 async function createRoom() {
   const name = myName(); if (!name) return;
   try {
+    if ((await get(ref(db, 'config/creationLocked'))).val() === true) return toast('New tables are switched off right now.');
     const old = (await get(ref(db, `hostOf/${me}`))).val();
     if (old) await remove(ref(db, `rooms/${old}`)).catch(() => {});
+    const newPin = String(Math.floor(secure() * 10000)).padStart(4, '0');
     for (let i = 0; ; i++) {
       const c = Array.from({ length: 5 }, () => LETTERS[Math.floor(secure() * LETTERS.length)]).join('');
       try {
-        await update(ref(db), { [`rooms/${c}/meta`]: { host: me, name, createdAt: serverTimestamp() }, [`hostOf/${me}`]: c });
+        await update(ref(db), { [`rooms/${c}/meta`]: { host: me, name, createdAt: serverTimestamp() }, [`rooms/${c}/pin`]: newPin, [`hostOf/${me}`]: c, [`limits/${me}/room`]: serverTimestamp() });
         return enter(c, { host: me, name });
       } catch (e) { if (i >= 3) throw e; }
     }
-  } catch (e) { fail(e); }
+  } catch (e) { console.error(e); toast('Couldn\u2019t open a table. Wait half a minute and try again.'); }
 }
 async function joinRoom() {
   const name = myName(); if (!name) return;
@@ -122,7 +126,15 @@ async function joinRoom() {
     const m = /^[A-HJKMNP-Z]{5}$/.test(c) && (await get(ref(db, `rooms/${c}/meta`))).val();
     if (!m) return toast('No table with that code. Check it with the narrator.');
     if (m.host === me || (await get(ref(db, `rooms/${c}/players/${me}`))).exists()) return enter(c, m);
-    try { await set(ref(db, `rooms/${c}/requests/${me}`), name); } catch { return toast('You can\u2019t join that table.'); }
+    const guess = $('pin').value.trim();
+    if (!/^[0-9]{4}$/.test(guess)) { toast('Enter the 4-digit PIN from the narrator.'); $('pin').focus(); return; }
+    try { await set(ref(db, `limits/${me}/join`), { at: serverTimestamp(), room: c, pin: guess }); } catch { return toast('One try every 5 seconds. Wait a moment.'); }
+    for (let i = 0; ; i++) {                  // the door takes one person a second, so a crowd may need a few goes
+      try { await update(ref(db, `rooms/${c}`), { [`requests/${me}`]: name, lastRequest: serverTimestamp() }); break; } catch {
+        if (i >= 3) return toast('That didn\u2019t work. Check the code and PIN with the narrator.');
+        await new Promise((r) => setTimeout(r, 1000 + secure() * 900));
+      }
+    }
     wait(c, m);
   } catch (e) { fail(e); }
 }
@@ -154,6 +166,7 @@ function enter(c, m) {
     pub = next;
   });
   if (isHost()) {
+    on('pin', (v) => { pin = v || ''; });
     on('requests', (v) => { requests = v || {}; });
     on('players', (v) => {
       players = v || {};
@@ -295,12 +308,12 @@ function render() {
   const hostAway = screen === 'room' && meta && !isHost() && presence[meta.host] === false;
   $('banner').hidden = !hostAway && !(pub && pub.paused && screen === 'room');
   $('banner').textContent = hostAway ? 'The narrator stepped away. The game waits for them.' : 'The narrator paused the game.';
-  const typing = { name: $('name') && $('name').value, code: $('code') && $('code').value };
+  const typing = { name: $('name') && $('name').value, code: $('code') && $('code').value, pin: $('pin') && $('pin').value };
   const open = [...document.querySelectorAll('details[open]')].map((d) => d.id);
   const focus = document.activeElement && document.activeElement.dataset.f;
   const view = { home, wait: waiting, msg, room }[screen]();
   $('app').replaceChildren(...view.flat(9).filter(Boolean));
-  for (const id of ['name', 'code']) if ($(id) && typing[id]) $(id).value = typing[id];
+  for (const id of ['name', 'code', 'pin']) if ($(id) && typing[id]) $(id).value = typing[id];
   for (const id of open) if ($(id)) $(id).open = true;
   if (focus) { const f = [...document.querySelectorAll('[data-f]')].find((x) => x.dataset.f === focus); if (f) f.focus({ preventScroll: true }); }
   const key = screen + (pub ? pub.step : '');
@@ -321,6 +334,7 @@ const home = () => [
   h('label', {}, 'Your name', h('input', { id: 'name', maxlength: '20', autocomplete: 'nickname', value: store.get('name') })),
   h('div', { class: 'stack rule' },
     h('label', {}, 'Table code', h('input', { id: 'code', class: 'code', maxlength: '5', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', value: linkCode() })),
+    h('label', {}, 'PIN', h('input', { id: 'pin', class: 'code', maxlength: '4', inputmode: 'numeric', autocomplete: 'off' })),
     btn('Join the table', joinRoom, 'main')),
   h('div', { class: 'stack rule' },
     h('h2', {}, 'Or run the game'),
@@ -345,8 +359,9 @@ const room = () => (pub ? (isHost() ? table() : playing()) : lobby());
 function lobby() {
   const ids = Object.keys(players), n = ids.length, ok = n >= MIN_PLAYERS;
   return [
-    h('div', {}, p('small', 'Table code'), p('roomcode', code)),
+    h('div', {}, p('small', 'Table code'), p('roomcode', code), isHost() && p('lede', 'PIN ', h('strong', { id: 'room-pin' }, pin))),
     btn('Share the invite link', share, 'main'),
+    isHost() && p('small', 'The PIN isn\u2019t in the link. Send it separately, only to people you\u2019re inviting.'),
     isHost() && askers(),
     h('div', { class: 'stack rule' },
       h('h2', {}, `At the table: ${n}`),
@@ -530,3 +545,5 @@ function table() {
       h('ul', { class: 'list' }, engine.alive().map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))),
     btn('Close the table', leave)];
 }
+
+start();                                     // last, once everything above is defined

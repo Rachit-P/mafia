@@ -15,22 +15,32 @@ Same setup as Concur: a static site on GitHub Pages (`public/`) plus Firebase Re
 
 The narrator's tab must stay open. If it reloads or sleeps, the game waits and then picks up where it was. Rooms stop working after 24 hours.
 
+## Security
+- **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people.
+- **Limits, enforced by the database:** one PIN guess per 5 seconds per person, one join request per second per room, one open room per person, one new room per 30 seconds.
+- **Names** can't contain invisible or text-reversing characters.
+- **The page** runs only its own scripts (strict content policy), loads no analytics, and refuses to run inside another site's frame.
+- **Stop new rooms:** in the Firebase console, Realtime Database > Data, add `config/creationLocked` = `true`. Delete it to allow them again.
+- **Emergency stop:** in the Rules tab, publish `{"rules": {".read": false, ".write": false}}`. Publish `database.rules.json` again to reopen.
+
+Each limit is per anonymous sign-in, and a determined script can make many of those. App Check (below) is what blocks scripts, so turn it on. The narrator sees every card, so pick someone you trust.
+
 ## Going live (once)
 1. Create a project at https://console.firebase.google.com (the free Spark plan is enough). Use a new project, not Concur's: deploying these rules would replace that game's.
 2. Build > Authentication > Sign-in method: enable **Anonymous**. Settings > Authorized domains: add `<your-user>.github.io`.
 3. Build > Realtime Database: create one in **locked mode**.
 4. Project settings > Your apps > Web: copy the config values, including `databaseURL`, into `public/firebase-config.js`.
-5. `firebase deploy --only database --project <project-id>`
+5. Realtime Database > Rules: paste in `database.rules.json` and publish (or run `firebase deploy --only database --project <project-id>`). Repeat this whenever that file changes.
 6. In this repository, Settings > Pages > Source: **GitHub Actions**. Every push to `main` then publishes the site.
 
-Optional: put a reCAPTCHA v3 site key in `recaptchaSiteKey` and turn on App Check enforcement to keep bots out.
+7. **App Check** (recommended): create a reCAPTCHA v3 key at https://www.google.com/recaptcha/admin for `<your-user>.github.io`. Put its *secret* key only in Firebase > App Check > your web app, and its *site* key in `recaptchaSiteKey` in `public/firebase-config.js`. Once the live site works, press Enforce for Realtime Database and Authentication.
 
 ## Development
 Needs Node 22+, Java and the Firebase CLI.
 
 ```bash
 npm ci
-npm test            # rules engine, including 300 simulated games
+npm test            # rules engine, 300 simulated games, safety checks
 npm run test:emu    # database rules and a full 6-browser game, in the emulators
 npm run dev         # http://127.0.0.1:5173 against the emulators
 ```

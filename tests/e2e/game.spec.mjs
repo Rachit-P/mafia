@@ -29,10 +29,22 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
   await nan.getByRole('button', { name: 'Narrate a new game' }).click();
   const code = await nan.locator('.roomcode').textContent();
 
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  const pin = await nan.locator('#room-pin').textContent();
+
+  // a stranger with the link but the wrong PIN gets nowhere
+  const stranger = await open('stranger', `/?room=${code}`);
+  await stranger.getByLabel('Your name').fill('Zed');
+  await stranger.getByLabel('PIN').fill(pin === '0000' ? '1111' : '0000');
+  await stranger.getByRole('button', { name: 'Join the table' }).click();
+  await expect(stranger.getByText('Check the code and PIN')).toBeVisible();
+  await expect(nan.getByText('At the door')).toHaveCount(0);
+
   const names = ['Ann', 'Ben', 'Cleo', 'Dev', 'Ann'];
   const pages = await Promise.all(names.map((n) => open(n, `/?room=${code}`)));
   for (let i = 0; i < 5; i++) {
     await pages[i].getByLabel('Your name').fill(names[i]);
+    await pages[i].getByLabel('PIN').fill(pin);
     await pages[i].getByRole('button', { name: 'Join the table' }).click();
     await expect(pages[i].getByText('Waiting for Nan')).toBeVisible();
     if (i === 2) await shot(nan, '2-lobby');
@@ -90,10 +102,8 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
     if (w === by.angel) await shot(w.page, '8-ballot');
     await w.page.getByRole('button', { name: 'Hand in your ballot' }).click();
   }
-  for (let i = 0; i < 2; i++) {
-    const rest = async (w) => { const b = w.page.getByRole('button', { name: 'I rest my case' }); await b.waitFor({ timeout: 14000 }); await b.click(); };
-    await Promise.any([rest(by.mafia), rest(other)]);
-  }
+  // each defendant speaks once, in whichever order the ballots put them
+  await Promise.all([by.mafia, other].map((w) => w.page.getByRole('button', { name: 'I rest my case' }).click({ timeout: 30000 })));
   for (const w of [by.angel, by.sheriff]) {
     await expect(w.page.getByText('Tap the person you want dead')).toBeVisible();
     if (w === by.sheriff) await shot(w.page, '9-vote');
@@ -113,4 +123,10 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
   await nan.getByRole('button', { name: 'Close the table' }).click();
   await expect(by.angel.page.getByText('You\u2019re no longer at this table.')).toBeVisible();
   expect(problems.filter((x) => !/permission_denied/i.test(x))).toEqual([]);
+});
+
+test('refuses to run inside another page', async ({ page }) => {
+  await page.goto('/manifest.json');
+  await page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/'; document.body.append(f); });
+  await expect(page.frameLocator('iframe').getByText('Open Mafia in its own tab')).toBeVisible();
 });

@@ -9,7 +9,12 @@ const player = `auth != null && ${room}.child('players/' + auth.uid).exists()`;
 const member = `((${host}) || (${player})) && ${fresh}`;
 const mine = 'auth != null && $uid === auth.uid';
 const text = (max) => `newData.isString() && newData.val().length <= ${max}`;
-const name = "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20";
+// No control, invisible or text-reversing characters, so nobody can pass for somebody else.
+// U+200C/D stay: Indic scripts need them. The pattern language can't match U+20xx, hence contains().
+const hidden = ['200b', '200e', '200f', '2028', '2029', '202a', '202b', '202c', '202d', '202e', '2060', '2066', '2067', '2068', '2069', 'feff'];
+const name = 'newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && '
+  + hidden.map((c) => `!newData.val().contains('\\u${c}')`).join(' && ');
+const join = "root.child('limits/' + auth.uid + '/join')";
 const no = { '.validate': false };
 
 const rules = {
@@ -20,23 +25,47 @@ const rules = {
     '.write': `${mine} && (!data.exists() || !newData.parent().parent().child('rooms/' + data.val()).exists() || newData.val() === data.val())`,
     '.validate': "newData.isString() && newData.parent().parent().child('rooms/' + newData.val() + '/meta/host').val() === auth.uid",
   } },
+  // Set config/creationLocked to true in the Firebase console to stop all new rooms.
+  config: { creationLocked: { '.read': 'auth != null' } },
+  limits: { $uid: {
+    room: { '.write': `${mine} && newData.val() === now && (!data.exists() || data.val() < now - 30000)` },
+    // A PIN guess is recorded here first, one per 5 seconds, and only then checked by the request rule.
+    join: {
+      '.write': `${mine} && newData.exists() && (!data.exists() || data.child('at').val() < now - 5000)`,
+      '.validate': "newData.hasChildren(['at', 'room', 'pin'])",
+      at: { '.validate': 'newData.val() === now' },
+      room: { '.validate': "newData.isString() && newData.val().length === 5" },
+      pin: { '.validate': "newData.isString() && newData.val().length === 4" },
+      $other: no,
+    },
+    $other: no,
+  } },
   rooms: { $code: {
     '.write': `${host} && !newData.exists()`,
-    '.validate': "$code.matches(/^[A-HJKMNP-Z]{5}$/) && newData.hasChild('meta')",
+    '.validate': "$code.matches(/^[A-HJKMNP-Z]{5}$/) && newData.hasChildren(['meta', 'pin'])",
     meta: {
-      '.read': 'auth != null',
-      '.write': `auth != null && !${room}.exists() && newData.child('host').val() === auth.uid && newData.parent().parent().parent().child('hostOf/' + auth.uid).val() === $code`,
+      '.read': `auth != null && (${fresh} || ${host})`,
+      '.write': `auth != null && !${room}.exists() && newData.child('host').val() === auth.uid && newData.parent().parent().parent().child('hostOf/' + auth.uid).val() === $code && newData.parent().parent().parent().child('limits/' + auth.uid + '/room').val() === now && root.child('config/creationLocked').val() !== true`,
       '.validate': "newData.hasChildren(['host', 'name', 'createdAt'])",
       host: { '.validate': 'newData.isString()' },
       name: { '.validate': name },
       createdAt: { '.validate': 'newData.val() === now' },
       $other: no,
     },
+    pin: {
+      '.read': host,
+      '.write': `auth != null && !${room}.exists() && newData.parent().child('meta/host').val() === auth.uid`,
+      '.validate': 'newData.isString() && newData.val().matches(/^[0-9]{4}$/)',
+    },
+    // One new request per second per room, whoever sends it.
+    lastRequest: {
+      '.write': `auth != null && newData.val() === now && (!data.exists() || data.val() < now - 1000) && !${room}.child('requests/' + auth.uid).exists() && newData.parent().child('requests/' + auth.uid).exists()`,
+    },
     requests: {
       '.read': host,
       $uid: {
         '.read': mine,
-        '.write': `(${host} && !newData.exists()) || (${mine} && !newData.exists()) || (${mine} && ${fresh} && !${room}.child('players/' + auth.uid).exists() && !${room}.child('banned/' + auth.uid).exists() && ${room}.child('meta/host').val() !== auth.uid)`,
+        '.write': `(${host} && !newData.exists()) || (${mine} && !newData.exists()) || (${mine} && !data.exists() && ${fresh} && newData.parent().parent().child('lastRequest').val() === now && ${join}.child('at').val() > now - 30000 && ${join}.child('room').val() === $code && ${join}.child('pin').val() === ${room}.child('pin').val() && !${room}.child('players/' + auth.uid).exists() && !${room}.child('banned/' + auth.uid).exists() && ${room}.child('meta/host').val() !== auth.uid)`,
         '.validate': name,
       },
     },
@@ -71,4 +100,6 @@ const rules = {
     $other: no,
   } },
 };
-writeFileSync(new URL('../database.rules.json', import.meta.url), JSON.stringify({ rules }, null, 2) + '\n');
+// Plain ASCII, so the file survives being pasted into the Firebase console.
+const json = JSON.stringify({ rules }, null, 2).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+writeFileSync(new URL('../database.rules.json', import.meta.url), json + '\n');

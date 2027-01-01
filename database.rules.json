@@ -9,19 +9,50 @@
         ".validate": "newData.isString() && newData.parent().parent().child('rooms/' + newData.val() + '/meta/host').val() === auth.uid"
       }
     },
+    "config": {
+      "creationLocked": {
+        ".read": "auth != null"
+      }
+    },
+    "limits": {
+      "$uid": {
+        "room": {
+          ".write": "auth != null && $uid === auth.uid && newData.val() === now && (!data.exists() || data.val() < now - 30000)"
+        },
+        "join": {
+          ".write": "auth != null && $uid === auth.uid && newData.exists() && (!data.exists() || data.child('at').val() < now - 5000)",
+          ".validate": "newData.hasChildren(['at', 'room', 'pin'])",
+          "at": {
+            ".validate": "newData.val() === now"
+          },
+          "room": {
+            ".validate": "newData.isString() && newData.val().length === 5"
+          },
+          "pin": {
+            ".validate": "newData.isString() && newData.val().length === 4"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
     "rooms": {
       "$code": {
         ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && !newData.exists()",
-        ".validate": "$code.matches(/^[A-HJKMNP-Z]{5}$/) && newData.hasChild('meta')",
+        ".validate": "$code.matches(/^[A-HJKMNP-Z]{5}$/) && newData.hasChildren(['meta', 'pin'])",
         "meta": {
-          ".read": "auth != null",
-          ".write": "auth != null && !root.child('rooms/' + $code).exists() && newData.child('host').val() === auth.uid && newData.parent().parent().parent().child('hostOf/' + auth.uid).val() === $code",
+          ".read": "auth != null && (root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000 || auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid)",
+          ".write": "auth != null && !root.child('rooms/' + $code).exists() && newData.child('host').val() === auth.uid && newData.parent().parent().parent().child('hostOf/' + auth.uid).val() === $code && newData.parent().parent().parent().child('limits/' + auth.uid + '/room').val() === now && root.child('config/creationLocked').val() !== true",
           ".validate": "newData.hasChildren(['host', 'name', 'createdAt'])",
           "host": {
             ".validate": "newData.isString()"
           },
           "name": {
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20"
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
           },
           "createdAt": {
             ".validate": "newData.val() === now"
@@ -30,12 +61,20 @@
             ".validate": false
           }
         },
+        "pin": {
+          ".read": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
+          ".write": "auth != null && !root.child('rooms/' + $code).exists() && newData.parent().child('meta/host').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}$/)"
+        },
+        "lastRequest": {
+          ".write": "auth != null && newData.val() === now && (!data.exists() || data.val() < now - 1000) && !root.child('rooms/' + $code).child('requests/' + auth.uid).exists() && newData.parent().child('requests/' + auth.uid).exists()"
+        },
         "requests": {
           ".read": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
           "$uid": {
             ".read": "auth != null && $uid === auth.uid",
-            ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && !newData.exists()) || (auth != null && $uid === auth.uid && !newData.exists()) || (auth != null && $uid === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000 && !root.child('rooms/' + $code).child('players/' + auth.uid).exists() && !root.child('rooms/' + $code).child('banned/' + auth.uid).exists() && root.child('rooms/' + $code).child('meta/host').val() !== auth.uid)",
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20"
+            ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && !newData.exists()) || (auth != null && $uid === auth.uid && !newData.exists()) || (auth != null && $uid === auth.uid && !data.exists() && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000 && newData.parent().parent().child('lastRequest').val() === now && root.child('limits/' + auth.uid + '/join').child('at').val() > now - 30000 && root.child('limits/' + auth.uid + '/join').child('room').val() === $code && root.child('limits/' + auth.uid + '/join').child('pin').val() === root.child('rooms/' + $code).child('pin').val() && !root.child('rooms/' + $code).child('players/' + auth.uid).exists() && !root.child('rooms/' + $code).child('banned/' + auth.uid).exists() && root.child('rooms/' + $code).child('meta/host').val() !== auth.uid)",
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
           }
         },
         "banned": {
@@ -50,7 +89,7 @@
           "$uid": {
             ".read": "auth != null && $uid === auth.uid",
             ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && (!newData.exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists())) || (auth != null && $uid === auth.uid && !newData.exists())",
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20"
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
           }
         },
         "presence": {

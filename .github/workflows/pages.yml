@@ -25,8 +25,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the rules engine
-        run: node --test tests/engine.test.mjs
+      - name: Engine tests and safety checks
+        run: npm test
       - name: Stamp asset versions
         run: node scripts/stamp.mjs "${GITHUB_SHA::8}" public
       - name: Configure Pages

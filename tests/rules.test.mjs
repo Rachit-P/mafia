@@ -10,7 +10,10 @@ const db = (uid) => (uid ? env.authenticatedContext(uid) : env.unauthenticatedCo
 const read = (uid, path) => db(uid).ref(path).once('value');
 const put = (uid, path, v) => db(uid).ref(path).set(v);
 const upd = (uid, u) => db(uid).ref().update(u);
-const create = (uid, code) => ({ [`rooms/${code}/meta`]: { host: uid, name: 'Nan', createdAt: TS }, [`hostOf/${uid}`]: code });
+const create = (uid, code) => ({ [`rooms/${code}/meta`]: { host: uid, name: 'Nan', createdAt: TS }, [`rooms/${code}/pin`]: '1234', [`hostOf/${uid}`]: code, [`limits/${uid}/room`]: TS });
+const guess = (uid, pin = '1234', room = 'ABCDE') => put(uid, `limits/${uid}/join`, { at: TS, room, pin });
+const ask = (uid, name = 'Zed', as = uid) => upd(uid, { [`${R}/requests/${as}`]: name, [`${R}/lastRequest`]: TS });
+const admin = (path, v) => env.withSecurityRulesDisabled((c) => c.database().ref(path).set(v));
 
 before(async () => {
   const [host, port] = (process.env.FIREBASE_DATABASE_EMULATOR_HOST || '127.0.0.1:9000').split(':');
@@ -20,7 +23,7 @@ after(() => env.cleanup());
 const seed = (createdAt = Date.now()) => env.withSecurityRulesDisabled((c) => c.database().ref().set({
   hostOf: { nan: 'ABCDE' },
   rooms: { ABCDE: {
-    meta: { host: 'nan', name: 'Nan', createdAt }, players: { ann: 'Ann', bob: 'Bob' }, requests: { cat: 'Cat' }, banned: { dan: true },
+    pin: '1234', meta: { host: 'nan', name: 'Nan', createdAt }, players: { ann: 'Ann', bob: 'Bob' }, requests: { cat: 'Cat' }, banned: { dan: true },
     public: '{}', engine: '{"roles":1}', private: { ann: '{"role":"mafia"}', bob: '{"role":"town"}' }, input: { ann: { k: 1, v: 'bob' } },
   } },
 }));
@@ -52,9 +55,10 @@ test('players write only their own choice and cannot touch the game', async () =
   await yes(put('ann', `${R}/presence/ann`, true));
 });
 test('joining needs the narrator: ask, be admitted, be banned', async () => {
-  await yes(put('zed', `${R}/requests/zed`, 'Zed'));
+  await yes(guess('zed')); await yes(ask('zed'));
   await no(put('zed', `${R}/players/zed`, 'Zed')); await no(put('cat', `${R}/players/cat`, 'Cat'));
-  await no(put('dan', `${R}/requests/dan`, 'Dan')); await no(put('zed', `${R}/requests/yan`, 'Yan'));
+  await admin(`${R}/lastRequest`, null);
+  await yes(guess('dan')); await no(ask('dan')); await no(ask('zed', 'Yan', 'yan'));
   await no(put('nan', `${R}/players/yan`, 'Yan'));
   await yes(upd('nan', { [`${R}/players/cat`]: 'Cat', [`${R}/requests/cat`]: null }));
   await yes(upd('ann', { [`${R}/players/ann`]: null, [`${R}/presence/ann`]: null }));
@@ -64,9 +68,35 @@ test('one open room per narrator, and nobody can take over a room', async () => 
   await no(upd('nan', create('nan', 'FGHJK')));
   await no(upd('zed', create('zed', 'ABCDE'))); await no(upd('zed', create('ann', 'FGHJK'))); await no(upd('zed', create('zed', 'abc')));
   await yes(upd('zed', create('zed', 'FGHJK')));
-  await yes(put('nan', R, null)); await yes(upd('nan', create('nan', 'KKKKK')));
+  await yes(put('nan', R, null)); await admin('limits', null); await yes(upd('nan', create('nan', 'KKKKK')));
 });
 test('rooms go dark after 24 hours', async () => {
   await seed(Date.now() - 25 * 3600e3);
-  await no(read('ann', `${R}/public`)); await no(put('zed', `${R}/requests/zed`, 'Zed'));
+  await no(read('ann', `${R}/public`)); await yes(guess('zed')); await no(ask('zed')); await no(read('zed', `${R}/meta`));
+});
+test('the PIN is secret, required, and guessed at most once per 5 seconds', async () => {
+  await yes(read('nan', `${R}/pin`)); for (const who of ['ann', 'zed', null]) await no(read(who, `${R}/pin`));
+  await no(ask('zed'));                                                   // no guess on record
+  await yes(guess('zed', '9999')); await no(ask('zed'));                  // wrong
+  await no(guess('zed')); await no(put('zed', 'limits/zed/join', null)); await no(put('zed', 'limits/zed', null)); // too soon, no reset
+  await yes(guess('yan', '1234', 'FGHJK')); await no(ask('yan'));         // right PIN, another room
+  await admin('limits/zed/join/at', Date.now() - 6000);
+  await yes(guess('zed')); await yes(ask('zed'));
+  await no(put('ann', `${R}/pin`, '0000'));
+});
+test('requests to one room are spaced out, and cannot be blocked by someone already waiting', async () => {
+  await yes(guess('zed')); await yes(guess('yan')); await yes(ask('zed')); await no(ask('yan'));
+  await admin(`${R}/lastRequest`, Date.now() - 2000);
+  await no(put('zed', `${R}/lastRequest`, TS)); await yes(ask('yan'));
+});
+test('new rooms: one per 30 seconds, and none while locked', async () => {
+  await yes(upd('zed', create('zed', 'FGHJK'))); await yes(put('zed', 'rooms/FGHJK', null));
+  await no(upd('zed', create('zed', 'KKKKK')));
+  await admin('config/creationLocked', true); await no(upd('yan', create('yan', 'KKKKK'))); await no(put('yan', 'config/creationLocked', false));
+  await admin('config', null); await yes(upd('yan', create('yan', 'KKKKK')));
+});
+test('names cannot hide invisible or reversing characters; real scripts are fine', async () => {
+  await yes(guess('zed'));
+  for (const bad of ['Ann\u200b', '\u202ennA', 'A\nB', 'A\u0085B', '\ufeffA', 'A\u2066B', '', 'x'.repeat(21)]) await no(ask('zed', bad));
+  await yes(ask('zed', 'प्रिया 🎩 José'));
 });

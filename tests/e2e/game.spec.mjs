@@ -217,6 +217,13 @@ test('the screen follows the host: pauses, double taps and a voided ballot', asy
   for (let i = 0; i < 2; i++) await skip('Move on now');
   await expect(ann.getByText('Day 1')).toBeVisible();
 
+  // somebody asks to join mid-game: the host sees it, and they watch
+  const cat = await open(`/?room=${code}`);
+  await cat.getByLabel('Your name').fill('Cat'); await cat.getByLabel('PIN').fill(pin);
+  await cat.getByRole('button', { name: 'Join the table' }).click();
+  await nan.getByRole('button', { name: 'Let in' }).click();
+  await expect(cat.getByText('dealt in next game')).toBeVisible();
+
   // paused: a tap is refused out loud, and the button still works afterwards
   await nan.getByRole('button', { name: 'Pause' }).click();
   await expect(ann.getByText('The game is paused.')).toBeVisible();
@@ -330,6 +337,43 @@ test('the guide opens over the game, follows it, and gets out of the way', async
   expect(problems).toEqual([]);
 });
 
+test('the guide reopens cleanly when you change your mind', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'How to play' }).click();
+  const open = await page.evaluate(async () => {
+    const d = document.getElementById('guide');
+    document.getElementById('guide-close').click();
+    while (d.open) await new Promise((r) => setTimeout(r));
+    document.querySelector('[data-f=help]').click();          // straight away
+    await new Promise((r) => setTimeout(r, 600));
+    return d.open;
+  });
+  expect(open).toBe(true);
+  await page.evaluate(() => { const b = document.getElementById('guide-close'); b.click(); b.click(); });   // a double tap must not leave the site
+  await expect(page.locator('#guide')).toBeHidden(); await expect(page).toHaveURL(/5173\/$/);
+});
+test('being removed while reading the guide says so, and forgets the old invite link', async ({ browser }) => {
+  const open = async (path) => { const page = await (await browser.newContext()).newPage(); page.on('dialog', (d) => d.accept()); await page.goto(path); return page; };
+  const nan = await open('/');
+  await nan.getByLabel('Your name').fill('Nan');
+  await nan.getByRole('button', { name: 'Open a new table' }).click();
+  const code = await nan.locator('.roomcode').textContent();
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  const ann = await open(`/?room=${code}`);
+  await ann.getByLabel('Your name').fill('Ann'); await ann.getByLabel('PIN').fill(await nan.locator('#room-pin').textContent());
+  await ann.getByRole('button', { name: 'Join the table' }).click();
+  await nan.getByRole('button', { name: 'Let in' }).click();
+  await expect(ann.getByText('At the table')).toBeVisible();
+  await ann.getByRole('button', { name: 'How to play' }).click();
+  await nan.getByRole('button', { name: 'Remove' }).click();
+  await expect.soft(ann.locator('#guide-now')).toHaveText('You\u2019re no longer at this table.', { timeout: 4000 });
+  await ann.locator('#guide-close').click();
+  await expect(ann.locator('#guide')).toBeHidden();
+  await ann.getByRole('button', { name: 'Back to the start' }).click();
+  await expect.soft(ann).toHaveURL(/5173\/$/);
+  await expect.soft(ann.getByLabel('Table code')).toHaveValue('');
+  expect(await ann.evaluate(() => history.state)).toBe(null);      // back on the first entry, not one on top of it
+});
 test('refuses to run inside another page', async ({ page }) => {
   await page.goto('/manifest.json');
   await page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/'; document.body.append(f); });

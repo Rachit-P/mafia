@@ -53,7 +53,7 @@ The site follows about a minute later. Until `public/firebase-config.js` is fill
 
 One-time setup: in Google Cloud console > IAM & Admin > Service Accounts, for **this game's** project, create an account with only the **Firebase Realtime Database Admin** role, then Keys > Add key > JSON. In this repository, open Settings > Environments > `firebase` (create it if it's missing). Under Deployment branches choose **Selected branches** and add only `main`, then save the whole file there as the environment secret `FIREBASE_SERVICE_ACCOUNT` and delete the download. Don't save it as a repository secret: code pushed to any branch could then read it. Never commit it or paste it in a chat. Concur's key won't work here, and the buttons refuse it.
 
-Pushing to `main` always publishes the game page again, even while offline, but never touches the database. If the game should stay offline, run **Game offline** once more.
+Pushing to `main` updates the site but keeps it online or offline, whichever you last chose. It never touches the database.
 
 ## Development
 Needs Node 22+, Java and the Firebase CLI.

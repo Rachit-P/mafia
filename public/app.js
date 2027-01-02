@@ -195,6 +195,7 @@ function enter(c, m) {
     on('requests', (v) => { requests = v || {}; });
     on('players', (v) => {
       players = v || {};
+      lastRev = -1;                           // who is seated decides who gets a private view
       if (engine) { for (const id of engine.alive()) if (!players[id]) engine.remove(id, now()); publish(); }
     });
     host(v);
@@ -212,10 +213,15 @@ function cleanup() {
   releaseLock = null; hosting = false; engine = null; lastRev = -1; lastPriv = {}; inputs = {};
   players = {}; presence = {}; requests = {}; pub = null; priv = null; sent = {}; ballot = []; asking = null; peek = false;
 }
+// Once you've left, the invite link goes from the address, and from the entry under an open guide.
+let dropped = '';
+function forgetLink() {
+  if (!code && dropped && linkCode() === dropped) history.replaceState(history.state, '', location.pathname + location.hash);
+}
 function leaveTo(text) {
   cleanup();
   code = null; meta = null; store.set('room', '');
-  if (location.search) history.replaceState(null, '', location.pathname);
+  dropped = linkCode(); forgetLink();
   message = text || ''; screen = text ? 'msg' : 'home';
   render();
 }
@@ -315,7 +321,8 @@ function backToLobby() {
 }
 function admit(id) {
   // A person takes a bot's seat when the table is full.
-  const spare = Object.keys(players).length >= MAX_PLAYERS ? Object.keys(players).filter(isBot).pop() : null;
+  const playing = engine && engine.g.phase !== 'over';                   // never out of a game in progress
+  const spare = !playing && Object.keys(players).length >= MAX_PLAYERS ? Object.keys(players).filter(isBot).pop() : null;
   if (!spare && Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
   if (!requests[id]) return;                  // they cancelled just before the tap
   const name = freeName(requests[id], [...Object.values(players), meta.name]);
@@ -382,6 +389,7 @@ for (const t of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(
   pressing = false;
   setTimeout(() => { if (stale && !pressing) render(); }, 80);   // after the click that follows a tap
 });
+const hostAway = () => screen === 'room' && !!meta && !isHost() && presence[meta.host] === false;
 function render() {
   if (pressing || peek) { stale = true; return; }
   stale = false;
@@ -389,9 +397,9 @@ function render() {
   const time = screen === 'room' && pub && pub.phase === 'night' ? 'night' : 'day';
   document.body.dataset.time = time;
   document.body.dataset.uid = me || '';
-  const hostAway = screen === 'room' && meta && !isHost() && presence[meta.host] === false;
-  $('banner').hidden = !hostAway && !(pub && pub.paused && screen === 'room');
-  $('banner').textContent = hostAway ? `${meta.name} stepped away. The game waits for them.` : 'The game is paused.';
+  const away = hostAway();
+  $('banner').hidden = !away && !(pub && pub.paused && screen === 'room');
+  $('banner').textContent = away ? `${meta.name} stepped away. The game waits for them.` : 'The game is paused.';
   const typing = { name: $('name') && $('name').value, code: $('code') && $('code').value, pin: $('pin') && $('pin').value };
   const open = [...document.querySelectorAll('details[open]')].map((d) => d.id);
   const focus = document.activeElement && document.activeElement.dataset.f;
@@ -441,7 +449,7 @@ const room = () => {
   if (!pub) return lobby();
   if (!isHost()) return playing();
   if (!engine || !pub.auto || pub.phase === 'over') return table();
-  return [...playing(), hostTools()];
+  return [...playing(), askers(), hostTools()];
 };
 
 function lobby() {
@@ -659,6 +667,7 @@ function table() {
         btn('Add 15 seconds', narrate((e) => e.addTime(15000)), 'slim', { 'data-f': 'more' }),
         btn(g.paused ? 'Resume' : 'Pause', narrate((e, t) => e.pause(!g.paused, t)), 'slim', { 'data-f': 'pause' }))),
     seats({ note: (id) => [ROLE[g.roles[id]], g.trial.includes(id) && 'On trial', pickNote(id)].filter(Boolean).join('. ') }),
+    askers(),
     logbook(),
     h('details', { class: 'rule', id: 'manage' }, h('summary', {}, 'Someone had to leave?'),
       h('ul', { class: 'list' }, engine.alive().map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))),
@@ -668,40 +677,56 @@ function table() {
 // ---------- how to play ----------
 // It opens over the game, which carries on underneath. The address gets #how-to-play, so the phone's
 // back button closes it and the link can be sent to people before game night.
+//
+// closed -> open -> closing -> closed. The address decides: syncGuide() is the only place that shows or
+// hides the guide, so the page, the address and the back button can't disagree.
 const HASH = '#how-to-play';
-let pushed = false;                          // did we add the history entry, or did they arrive with it?
+let guideState = 'closed';
 const helpButton = () => btn('How to play', openGuide, '', { 'data-f': 'help' });
 function openGuide() {
-  if (location.hash !== HASH) { history.pushState(null, '', HASH); pushed = true; }
-  showGuide();
+  if (guideState !== 'closed') return;
+  history.pushState({ guide: true }, '', HASH);
+  syncGuide();
+}
+function closeGuide() {
+  if (guideState !== 'open') return;         // a second tap must not go back twice
+  guideState = 'closing';
+  if (history.state && history.state.guide) return history.back();   // popstate finishes the job
+  history.replaceState(null, '', location.pathname + location.search);   // they arrived by link
+  syncGuide();
+}
+function syncGuide() {
+  const d = $('guide'), want = location.hash === HASH;
+  if (!want) forgetLink();
+  if (want && !d.open) showGuide();
+  if (!want && d.open) {
+    d.close(); d.replaceChildren();
+    const b = document.querySelector('[data-f=help]'); if (b) b.focus({ preventScroll: true });
+  }
+  guideState = want ? 'open' : 'closed';
 }
 function showGuide() {
   const d = $('guide');
-  if (d.open) return;
   const go = (id) => { const s = d.querySelector(id); if (s) s.scrollIntoView({ block: 'start' }); };
   d.replaceChildren(
     h('div', { class: 'guide-head' }, h('h1', { id: 'guide-title', tabindex: '-1', autofocus: true }, 'How to play'),
       h('nav', { 'aria-label': 'Jump to' }, JUMPS.map(([id, t]) => btn(t, () => go(`#guide-${id}`), 'jump')))),
     h('div', { class: 'guide-body', tabindex: '0', role: 'region', 'aria-label': 'Guide' }, guide(h, { hosting: screen === 'room' && isHost() && !pub })),
-    h('div', { class: 'guide-foot' }, h('p', { id: 'guide-now', 'aria-live': 'polite' }), h('span', { id: 'guide-clock', class: 'clock' }), btn('', () => d.close(), 'main', { id: 'guide-close' })));
+    h('div', { class: 'guide-foot' }, h('p', { id: 'guide-now', 'aria-live': 'polite' }), h('span', { id: 'guide-clock', class: 'clock' }), btn('', closeGuide, 'main', { id: 'guide-close' })));
   for (const x of d.querySelectorAll('details')) x.addEventListener('toggle', () => { if (x.open && d.open && !x.querySelector('ol')) x.scrollIntoView({ block: 'nearest' }); });
   d.showModal();
   markGuide(); drawClock();
   go('[aria-current]');
 }
-$('guide').addEventListener('close', () => {
-  if ($('guide').open) return;               // closed and reopened in a blink
-  $('guide').replaceChildren();
-  if (location.hash === HASH) { if (pushed) history.back(); else history.replaceState(null, '', location.pathname + location.search); }
-  pushed = false;
-});
-window.addEventListener('popstate', () => { if (location.hash === HASH) showGuide(); else if ($('guide').open) $('guide').close(); });
+$('guide').addEventListener('cancel', (e) => { e.preventDefault(); closeGuide(); });   // Escape
+$('guide').addEventListener('close', () => { if (!$('guide').open && location.hash === HASH) closeGuide(); });   // the browser closed it itself
+window.addEventListener('popstate', syncGuide);
 // Marks the step the game is on, and says so if the game needs the reader.
 function markGuide() {
   if (!$('guide').open) return;
   const game = screen === 'room' && pub, step = game && (pub.phase === 'verdict' ? 'vote' : pub.phase), turn = game && myTurn();
   for (const li of document.querySelectorAll('#guide [data-step]')) if (li.dataset.step === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
-  const text = turn ? 'It\u2019s your turn.' : game ? title() : '';
+  const text = screen === 'msg' ? message : !game ? '' : hostAway() ? 'The host stepped away.' : pub.paused ? 'The game is paused.' : turn ? 'It\u2019s your turn.' : title();
   if ($('guide-now').textContent !== text) $('guide-now').textContent = text;
   $('guide-now').classList.toggle('turn', !!turn);
   $('guide-clock').hidden = !game || !pub.deadline;
@@ -709,9 +734,9 @@ function markGuide() {
 }
 function myTurn() {
   const seat = pub.players.find((x) => x.id === me);
-  if (!seat || seat.dead || !priv || pub.paused || myChoice()) return false;
+  if (!seat || seat.dead || !priv || myChoice()) return false;
   return { deal: true, nominate: true, night: pub.role === priv.role, defence: pub.trial[pub.speaker] === me, vote: !pub.trial.includes(me) }[pub.phase] || false;
 }
-if (location.hash === HASH) showGuide();
+syncGuide();
 
 start();                                     // last, once everything above is defined

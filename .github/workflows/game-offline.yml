@@ -1,0 +1,31 @@
+name: Game offline
+
+# Run from the Actions tab: locks the database (nobody can read or write), then shows the "offline" page.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # to start "Deploy to GitHub Pages"
+
+concurrency:
+  group: game-power
+  cancel-in-progress: false
+
+jobs:
+  offline:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Database -> offline (only if not already)
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: node scripts/rtdb-power.mjs offline
+      - name: Website -> offline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=offline

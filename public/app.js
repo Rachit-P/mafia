@@ -85,7 +85,9 @@ function start() {
     connectAuthEmulator(auth, `http://${location.hostname}:9099`, { disableWarnings: true });
     connectDatabaseEmulator(db, location.hostname, 9000);
   }
-  onValue(ref(db, '.info/serverTimeOffset'), (s) => { offset = s.val() || 0; clockKnown(); });
+  onValue(ref(db, '.info/serverTimeOffset'), (s) => { offset = s.val() || 0; });
+  // The offset reads 0 until the first connection, so only trust the clock after that.
+  onValue(ref(db, '.info/connected'), (s) => { if (s.val()) clockKnown(); });
   onAuthStateChanged(auth, (u) => { if (u && u.uid !== me) { me = u.uid; boot(); } });
   signInAnonymously(auth).catch((e) => { console.error(e); screen = 'msg'; message = 'Couldn\u2019t connect. Check your connection, then reload.'; render(); });
 }
@@ -112,7 +114,7 @@ function myName() {
   return n;
 }
 // One of these at a time: two quick taps must not open two tables or join while opening.
-const once = (f) => async () => { if (busy) return; busy = true; try { await f(); } finally { busy = false; } };
+const once = (f) => async () => { if (busy) return toast('Still working on that\u2026'); busy = true; try { await f(); } finally { busy = false; } };
 const createRoom = once(async () => {
   const name = myName(); if (!name) return;
   try {
@@ -124,9 +126,10 @@ const createRoom = once(async () => {
       const c = Array.from({ length: 5 }, () => LETTERS[Math.floor(secure() * LETTERS.length)]).join('');
       try {
         await update(ref(db), { [`rooms/${c}/meta`]: { host: me, name, createdAt: serverTimestamp() }, [`rooms/${c}/pin`]: newPin, [`hostOf/${me}`]: c, [`limits/${me}/room`]: serverTimestamp() });
-        await set(ref(db, `rooms/${c}/players/${me}`), name);   // playing by default; the lobby can switch
-        return enter(c, { host: me, name });
-      } catch (e) { if (i >= 3) throw e; }
+      } catch (e) { if (i >= 3) throw e; continue; }
+      // Playing by default. If this one write fails, the lobby can still seat them.
+      await set(ref(db, `rooms/${c}/players/${me}`), name).catch(console.error);
+      return enter(c, { host: me, name });
     }
   } catch (e) { console.error(e); toast('Couldn\u2019t open a table. Wait half a minute and try again.'); }
 });
@@ -156,11 +159,14 @@ function wait(c, m) {
   const closed = () => { if (visit === v) leaveTo('This table has closed.'); };
   unsubs.push(onValue(at(`requests/${me}`), async (s) => {
     if (s.exists()) return;
-    try {
-      const seated = (await get(at(`players/${me}`))).exists();
-      if (visit !== v) return;
-      if (seated) enter(c, m); else leaveTo(`${m.name} didn\u2019t let you in this time.`);
-    } catch { closed(); }
+    // A dropped connection here is not an answer, so ask again until there is one.
+    while (visit === v) {
+      try {
+        const seated = (await get(ref(db, `rooms/${c}/players/${me}`))).exists();
+        if (visit !== v) return;
+        return seated ? enter(c, m) : leaveTo(`${m.name} didn\u2019t let you in this time.`);
+      } catch (e) { console.error(e); await new Promise((r) => setTimeout(r, 2000)); }
+    }
   }, closed));
 }
 function enter(c, m) {
@@ -212,19 +218,18 @@ function leaveTo(text) {
   message = text || ''; screen = text ? 'msg' : 'home';
   render();
 }
-async function leave() {
+function leave() {
   const c = code, h0 = isHost(), waiting = screen === 'wait';
   if (!waiting && !confirm(h0 ? 'Close this table for everyone?' : 'Leave this table? You can\u2019t rejoin a game in progress.')) return;
-  cleanup();                                  // stop listening first, so our own exit is not "kicked"
-  try {
-    if (h0) { await remove(ref(db, `rooms/${c}`)); await remove(ref(db, `hostOf/${me}`)); }
-    else if (waiting) await remove(ref(db, `rooms/${c}/requests/${me}`));
-    else {
-      await onDisconnect(ref(db, `rooms/${c}/presence/${me}`)).cancel();
-      await update(ref(db, `rooms/${c}`), { [`presence/${me}`]: null, [`players/${me}`]: null });
-    }
-  } catch (e) { console.error(e); }
+  // Go home at once; the writes finish in order behind us, even if the connection is down right now.
   leaveTo('');
+  const done = (q) => q.catch((e) => console.error(e));
+  if (h0) { done(remove(ref(db, `rooms/${c}`))); done(remove(ref(db, `hostOf/${me}`))); }
+  else if (waiting) done(remove(ref(db, `rooms/${c}/requests/${me}`)));
+  else {
+    done(onDisconnect(ref(db, `rooms/${c}/presence/${me}`)).cancel());
+    done(update(ref(db, `rooms/${c}`), { [`presence/${me}`]: null, [`players/${me}`]: null }));
+  }
 }
 
 // ---------- narrator: run the game ----------
@@ -254,11 +259,8 @@ async function host(v) {
   if (visit !== v) return;
   players = seated;
   if (saved) {
-    engine = new Engine(parse(saved), secure);
-    // The saved state is from the last change; this device remembers the last tick.
     const [room0, last] = store.get('last').split(' ');
-    if (room0 === c && Number(last) > engine.g.last) engine.g.last = Number(last);
-    engine.tick(now());
+    engine = Engine.resume(parse(saved), { seen: room0 === c ? Number(last) : 0, now: now(), rng: secure });
     for (const id of engine.alive()) if (!players[id]) engine.remove(id, now());   // left while we were away
   }
   hosting = true;
@@ -523,7 +525,9 @@ function flip(on) {
   const c = $('card');
   peek = on && !!c;
   if (!c) return;
-  const red = priv.role === 'angel' || (priv.role === 'town' && Number(priv.card) % 2 === 1);
+  on = on && !!priv;                          // the game may have ended under the finger
+  peek = on;
+  const red = on && (priv.role === 'angel' || (priv.role === 'town' && Number(priv.card) % 2 === 1));
   c.classList.toggle('up', on); c.classList.toggle('red', on && red);
   c.setAttribute('aria-label', on ? `Your card: ${ROLE[priv.role]}` : 'Hold to look at your card');
   c.replaceChildren(...(on ? [h('span', { class: 'rank' }, priv.card), h('span', { class: 'role' }, ROLE[priv.role])] : [h('span', { class: 'back' }, 'Hold to look')]));
@@ -574,7 +578,7 @@ function action(mine) {
     case 'day': {
       const on = mine === 'ready';
       const alive = pub.players.filter((x) => !x.dead && !isBot(x.id)).length;
-      return [seats({ only: isBot, chosen: asking ? [asking.bot] : [], pick: (id) => { asking = asking && asking.bot === id ? null : { bot: id }; render(); if (asking) $('ask').scrollIntoView({ block: 'nearest' }); },
+      return [seats({ only: isBot, chosen: asking ? [asking.bot] : [], pick: (id) => { asking = asking && asking.bot === id ? null : { bot: id }; render(); if ($('ask')) $('ask').scrollIntoView({ block: 'nearest' }); },
         note: (id) => (isBot(id) ? !pub.players.find((x) => x.id === id).dead && 'Tap to question' : pub.in.includes(id) && 'Ready for names') }),
         asking && questions(),
         btn(on ? 'Keep arguing' : 'I\u2019m ready to name names', () => send(on ? 'wait' : 'ready'), on ? '' : 'main'),

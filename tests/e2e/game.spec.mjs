@@ -242,6 +242,54 @@ test('the screen follows the host: pauses, double taps and a voided ballot', asy
   expect(problems).toEqual([]);
 });
 
+test('reloading while paused keeps the clock, and a held card survives the game ending', async ({ browser }) => {
+  const problems = [];
+  const open = async (path) => {
+    const page = await (await browser.newContext()).newPage();
+    page.on('pageerror', (e) => problems.push(e.message));
+    page.on('dialog', (d) => d.accept());
+    await page.goto(path);
+    return page;
+  };
+  const nan = await open('/');
+  await nan.getByLabel('Your name').fill('Nan');
+  await nan.getByRole('button', { name: 'Open a new table' }).click();
+  const code = await nan.locator('.roomcode').textContent();
+  await nan.getByRole('button', { name: 'I\u2019m narrating' }).click();
+  await expect(nan.getByText('At the table: 0')).toBeVisible();
+  for (let i = 1; i < 5; i++) { await nan.getByRole('button', { name: 'Add a bot' }).click(); await expect(nan.getByText(`At the table: ${i}`)).toBeVisible(); }
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  const ann = await open(`/?room=${code}`);
+  await ann.getByLabel('Your name').fill('Ann'); await ann.getByLabel('PIN').fill(await nan.locator('#room-pin').textContent());
+  await ann.getByRole('button', { name: 'Join the table' }).click();
+  await nan.getByRole('button', { name: 'Let in' }).click();
+  await nan.getByRole('button', { name: 'Deal the cards' }).click();
+  await expect(ann.locator('#card')).toBeVisible();
+
+  await nan.getByRole('button', { name: 'Pause' }).click();
+  const clock = async () => { const [m, s] = (await nan.locator('#clock').textContent()).split(':').map(Number); return m * 60 + s; };
+  await expect(nan.getByRole('button', { name: 'Resume' })).toBeVisible();
+  const before = await clock();
+  await nan.waitForTimeout(8000);
+  await nan.reload();
+  await nan.getByRole('button', { name: 'Resume' }).click();
+  await expect(nan.getByRole('button', { name: 'Pause' })).toBeVisible();
+  expect(before - await clock()).toBeLessThanOrEqual(2);
+
+  // Ann holds the card up while the game ends and the table goes back to the lobby
+  await ann.locator('#card').hover(); await ann.mouse.down();
+  await expect(ann.locator('#card .role')).toBeVisible();
+  await nan.getByText('Someone had to leave?').click();
+  const over = nan.getByRole('button', { name: 'Back to the lobby' });
+  for (let i = 0; i < 4 && !(await over.count()); i++) { await nan.locator('#manage li').filter({ hasNotText: 'Ann' }).first().getByRole('button').click(); await nan.waitForTimeout(400); }
+  await over.click();
+  await expect(nan.getByText('At the table')).toBeVisible();
+  await ann.waitForTimeout(500);
+  await ann.mouse.up();
+  await expect(ann.getByText('At the table')).toBeVisible({ timeout: 5000 });
+  expect(problems).toEqual([]);
+});
+
 test('refuses to run inside another page', async ({ page }) => {
   await page.goto('/manifest.json');
   await page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/'; document.body.append(f); });

@@ -89,3 +89,13 @@ test('400 games with random pauses, exits, clock jumps, reloads and stray taps n
   }
   console.log('transitions seen:', [...seen].sort().join(' '));
 });
+test('reloading, paused or not, gives back exactly the time the host was away', () => {
+  for (const paused of [false, true]) {
+    const t = game(8); t.toDay(); if (paused) t.e.pause(true, t.c.now);
+    const saved = JSON.stringify(t.g);                       // nothing changes after this, so nothing is saved
+    t.run(40000); const left = t.g.deadline - t.c.now, seen = t.g.last;
+    const now = t.c.now + 90000;                             // away for a minute and a half
+    const e = Engine.resume(JSON.parse(saved), { seen, now, rng: seeded(1) });
+    assert.equal(e.g.deadline - now, left, `paused ${paused}`);
+  }
+});

@@ -51,6 +51,15 @@ export class Engine {
     return e;
   }
 
+  // Pick a saved game back up. `seen` is the last moment the host's device knows it was running, which
+  // is later than the save. While paused the saved pair of clock and deadline is already exact.
+  static resume(state, { seen = 0, now, rng = Math.random }) {
+    const e = new Engine(state, rng);
+    if (!state.paused && seen > state.last) state.last = seen;
+    e.tick(now);
+    return e;
+  }
+
   int(n) { return Math.floor(this.rng() * n); }
   any(a) { return a[this.int(a.length)]; }
   shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = this.int(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }

@@ -9,7 +9,6 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: `${pro
 test.beforeAll(async () => {
   const rules = readFileSync(new URL('../../database.rules.json', import.meta.url), 'utf8');
   expect((await fetch(`${EMU}/.settings/rules.json?${NS}`, { method: 'PUT', headers: OWNER, body: rules })).ok).toBe(true);
-  await fetch(`${EMU}/.json?${NS}`, { method: 'DELETE', headers: OWNER });
 });
 
 test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
@@ -26,7 +25,9 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
   const nan = await open('narrator');
   await shot(nan, '1-home');
   await nan.getByLabel('Your name').fill('Nan');
-  await nan.getByRole('button', { name: 'Narrate a new game' }).click();
+  await nan.getByRole('button', { name: 'Open a new table' }).click();
+  await nan.getByRole('button', { name: 'I\u2019m narrating' }).click();
+  await expect(nan.getByText('At the table: 0')).toBeVisible();
   const code = await nan.locator('.roomcode').textContent();
 
   await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
@@ -73,7 +74,7 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
   const [victim, other] = town;
 
   // night 1
-  await expect(by.mafia.page.getByText('Pick your target')).toBeVisible();
+  await expect(by.mafia.page.getByText('Pick your target.', { exact: true })).toBeVisible();
   await expect(victim.page.getByText('Eyes down')).toBeVisible();
   await expect(victim.page.locator('button.seat')).toHaveCount(0);
   await shot(victim.page, '4-asleep'); await shot(by.mafia.page, '5-mafia'); await shot(nan, '6-narrator');
@@ -123,6 +124,63 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
   await nan.getByRole('button', { name: 'Close the table' }).click();
   await expect(by.angel.page.getByText('You\u2019re no longer at this table.')).toBeVisible();
   expect(problems.filter((x) => !/permission_denied/i.test(x))).toEqual([]);
+});
+
+test('host plays with one friend and 14 bots', async ({ browser }) => {
+  test.setTimeout(200000);
+  const problems = [];
+  const open = async (path) => {
+    const page = await (await browser.newContext()).newPage();
+    page.on('pageerror', (e) => problems.push(e.message));
+    page.on('dialog', (d) => d.accept());
+    await page.goto(path);
+    return page;
+  };
+  const hal = await open('/');
+  await hal.getByLabel('Your name').fill('Hal');
+  await hal.getByRole('button', { name: 'Open a new table' }).click();
+  const code = await hal.locator('.roomcode').textContent();
+  await expect(hal.getByText('At the table: 1')).toBeVisible();
+  await hal.getByRole('button', { name: 'Add a bot' }).click();
+  await expect(hal.getByText('At the table: 2')).toBeVisible();
+  await hal.getByRole('button', { name: 'Fill to 16' }).click();
+  await expect(hal.getByText('At the table: 16')).toBeVisible();
+  await shot(hal, '11-bots-lobby');
+
+  // a friend arrives at a full table and takes a bot's seat
+  await expect(hal.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  const pam = await open(`/?room=${code}`);
+  await pam.getByLabel('Your name').fill('Pam');
+  await pam.getByLabel('PIN').fill(await hal.locator('#room-pin').textContent());
+  await pam.getByRole('button', { name: 'Join the table' }).click();
+  await hal.getByRole('button', { name: 'Let in' }).click();
+  await expect(pam.getByText('At the table: 16')).toBeVisible();
+  await hal.getByRole('button', { name: 'Deal the cards' }).click();
+  for (const p of [hal, pam]) await p.getByRole('button', { name: 'seen my card' }).click();
+
+  // the host plays like anyone else: no roles on screen
+  await expect(hal.getByText('Night 1')).toBeVisible();
+  await expect(hal.getByText('Read this out')).toHaveCount(0);
+  await expect(hal.getByText('Day 1')).toBeVisible({ timeout: 110000 });
+  await expect(pam.getByText('Day 1')).toBeVisible();
+  const asker = (await hal.getByText('You\u2019re dead').count()) ? pam : hal;
+  await expect(asker.locator('.seats')).not.toContainText(/Mafia|Sheriff|Angel|Townsperson/);
+  await asker.locator('button.seat').first().click();
+  await asker.getByRole('button', { name: 'Are you mafia?' }).click();
+  await expect(asker.locator('#talk')).toContainText('Are you mafia?');
+  await asker.locator('button.seat').nth(1).click();
+  await shot(asker, '12-question');
+  await asker.getByRole('button', { name: 'Would you vote out' }).click();
+  await asker.locator('#ask button').first().click();
+  for (const p of [hal, pam]) await expect(p.locator('#talk')).toContainText('Would you vote out');
+  await expect.poll(() => asker.locator('#talk li').count(), { timeout: 20000 }).toBeGreaterThan(4);
+  await shot(asker, '13-talk');
+  await hal.reload();
+  await expect(hal.getByText('Day 1')).toBeVisible();
+  await expect(hal.locator('#talk')).toContainText('Are you mafia?');
+  for (const p of [hal, pam]) { const b = p.getByRole('button', { name: 'name names' }); if (await b.count()) await b.click(); }
+  await expect(asker.getByText('Pick two people')).toBeVisible();
+  expect(problems).toEqual([]);
 });
 
 test('refuses to run inside another page', async ({ page }) => {

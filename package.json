@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Mafia, the way Silicon Valley plays it: one narrator, a table of liars, any browser",
   "scripts": {
-    "test": "node --test tests/engine.test.mjs tests/static.test.mjs",
+    "test": "node --test tests/engine.test.mjs tests/bots.test.mjs tests/static.test.mjs",
     "test:online": "node --test tests/rules.test.mjs && playwright test --trace off",
     "test:emu": "firebase emulators:exec --only auth,database --project demo-mafia \"npm run test:online\"",
     "dev": "firebase emulators:exec --only auth,database --project demo-mafia \"node tests/serve.mjs\"",

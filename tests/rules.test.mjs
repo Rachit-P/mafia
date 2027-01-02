@@ -100,3 +100,9 @@ test('names cannot hide invisible or reversing characters; real scripts are fine
   for (const bad of ['Ann\u200b', '\u202ennA', 'A\nB', 'A\u0085B', '\ufeffA', 'A\u2066B', '', 'x'.repeat(21)]) await no(ask('zed', bad));
   await yes(ask('zed', 'प्रिया 🎩 José'));
 });
+test('only the host can seat bots and themself, and a bot id cannot be a person', async () => {
+  await yes(put('nan', `${R}/players/bot-1`, 'Domino')); await yes(put('nan', `${R}/players/nan`, 'Nan'));
+  await yes(put('nan', `${R}/input/nan`, { k: 1, v: 'ready' })); await yes(read('nan', `${R}/private/nan`));
+  await no(put('ann', `${R}/players/bot-2`, 'Domino')); await no(put('nan', `${R}/players/bot-x`, 'Domino')); await no(put('nan', `${R}/players/yan`, 'Yan'));
+  await no(put('ann', `${R}/input/bot-1`, { k: 1, v: 'ready' }));
+});

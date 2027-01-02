@@ -74,8 +74,9 @@ const rules = {
       '.read': member,
       $uid: {
         '.read': mine,
-        // The narrator admits people who asked, under any name, and can remove them. A player can leave.
-        '.write': `(${host} && (!newData.exists() || ${room}.child('requests/' + $uid).exists())) || (${mine} && !newData.exists())`,
+        // The host admits people who asked, can take a seat, can seat bots, and can remove anyone.
+        // Real sign-in ids never contain a dash, so a bot id can't be somebody's. A player can leave.
+        '.write': `(${host} && (!newData.exists() || ${room}.child('requests/' + $uid).exists() || $uid === auth.uid || $uid.matches(/^bot-[0-9]{1,2}$/))) || (${mine} && !newData.exists())`,
         '.validate': name,
       },
     },

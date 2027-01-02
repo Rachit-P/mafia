@@ -1,5 +1,6 @@
-// Mafia client. Every browser is either the narrator (runs engine.js and publishes what each
-// person may see) or a player (reads the table and their own card, writes their own choice).
+// Mafia client. The host's browser runs engine.js (and the bots) and publishes what each person may
+// see. Every other browser reads the table and its own card, and writes its own choice. The host
+// either narrates, or plays and leaves the talking to the automatic narrator.
 // Database text is only ever rendered as text nodes.
 import {
   initializeApp, initializeAppCheck, ReCaptchaV3Provider, initializeAuth, indexedDBLocalPersistence,
@@ -8,6 +9,8 @@ import {
 } from './vendor/firebase.bundle.js';
 import { firebaseConfig, recaptchaSiteKey } from './firebase-config.js';
 import { Engine, MIN_PLAYERS, MAX_PLAYERS, mafiaCount } from './engine.js';
+import { runBots } from './bots.js';
+import { QUESTIONS, BOT_NAMES, fill, isBot } from './lines.js';
 
 const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
@@ -52,7 +55,7 @@ let screen = 'home';                       // home | wait | room | msg
 let message = '';
 let pin = '';                             // narrator only
 let meta = null, players = {}, presence = {}, requests = {}, pub = null, priv = null;
-let sent = {}, ballot = [], peek = false;  // my latest choice, half-filled ballot, card held up
+let sent = {}, ballot = [], asking = null, peek = false;  // my latest choice, half-filled ballot, card held up
 let engine = null, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
 const now = () => Date.now() + offset;
 const at = (path) => ref(db, `rooms/${code}/${path}`);
@@ -114,6 +117,7 @@ async function createRoom() {
       const c = Array.from({ length: 5 }, () => LETTERS[Math.floor(secure() * LETTERS.length)]).join('');
       try {
         await update(ref(db), { [`rooms/${c}/meta`]: { host: me, name, createdAt: serverTimestamp() }, [`rooms/${c}/pin`]: newPin, [`hostOf/${me}`]: c, [`limits/${me}/room`]: serverTimestamp() });
+        await set(ref(db, `rooms/${c}/players/${me}`), name);   // playing by default; the lobby can switch
         return enter(c, { host: me, name });
       } catch (e) { if (i >= 3) throw e; }
     }
@@ -162,7 +166,7 @@ function enter(c, m) {
   on('presence', (v) => { presence = v || {}; });
   on('public', (v) => {
     const next = v ? parse(v) : null;
-    if (!next || !pub || next.step !== pub.step) { ballot = []; sent = {}; }
+    if (!next || !pub || next.step !== pub.step) { ballot = []; sent = {}; asking = null; }
     pub = next;
   });
   if (isHost()) {
@@ -184,7 +188,7 @@ function cleanup() {
   unsubs = [];
   if (releaseLock) releaseLock();
   releaseLock = null; hosting = false; engine = null; lastRev = -1; lastPriv = {}; inputs = {};
-  players = {}; presence = {}; requests = {}; pub = null; priv = null; sent = {}; ballot = []; peek = false;
+  players = {}; presence = {}; requests = {}; pub = null; priv = null; sent = {}; ballot = []; asking = null; peek = false;
 }
 function leaveTo(text) {
   cleanup();
@@ -242,7 +246,9 @@ function publish() {
   if (!engine || engine.g.rev === lastRev) return;
   lastRev = engine.g.rev;
   const u = { public: JSON.stringify(engine.publicView()), engine: JSON.stringify(engine.g) };
+  if (engine.g.order.includes(me)) priv = parse(JSON.stringify(engine.privateView(me)));
   for (const id of engine.g.order) {
+    if (isBot(id) || id === me) continue;
     const s = JSON.stringify(engine.privateView(id));
     if (lastPriv[id] !== s) { lastPriv[id] = s; u[`private/${id}`] = s; }
   }
@@ -250,15 +256,15 @@ function publish() {
   render();                                   // private picks change the narrator's view only
 }
 ticker.onmessage = () => {
-  if (hosting && engine) { engine.tick(now()); publish(); }
+  if (hosting && engine) { engine.tick(now()); runBots(engine, now()); publish(); }
   drawClock();
 };
 const narrate = (f) => () => { f(engine, now()); publish(); };
 function deal() {
   const list = Object.entries(players).map(([id, name]) => ({ id, name }));
   for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(secure() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
-  lastRev = -1; lastPriv = {};
-  engine = Engine.deal(list, { now: now(), rng: secure, dayMs: Number(store.get('day') || 5) * 60000, step: now() });
+  lastRev = -1; lastPriv = {}; priv = null;
+  engine = Engine.deal(list, { auto: !!players[me], now: now(), rng: secure, dayMs: Number(store.get('day') || 5) * 60000, step: now() });
   publish(); wake(); render();
 }
 function backToLobby() {
@@ -266,15 +272,31 @@ function backToLobby() {
   update(ref(db, `rooms/${code}`), { public: null, engine: null, private: null }).catch(fail);
 }
 function admit(id) {
-  if (Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
+  // A person takes a bot's seat when the table is full.
+  const spare = Object.keys(players).length >= MAX_PLAYERS ? Object.keys(players).filter(isBot).pop() : null;
+  if (!spare && Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
   const taken = new Set([...Object.values(players), meta.name].map((n) => n.toLowerCase()));
   let name = requests[id];
   for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${requests[id].slice(0, 17)} ${i}`;
-  update(ref(db, `rooms/${code}`), { [`players/${id}`]: name, [`requests/${id}`]: null }).catch(fail);
+  update(ref(db, `rooms/${code}`), { [`players/${id}`]: name, [`requests/${id}`]: null, ...(spare ? { [`players/${spare}`]: null } : {}) }).catch(fail);
+}
+function addBots(total) {
+  const ids = Object.keys(players), u = {};
+  const taken = new Set([...Object.values(players), meta.name].map((n) => n.toLowerCase()));
+  const names = BOT_NAMES.filter((n) => !taken.has(n.toLowerCase())).sort(() => secure() - 0.5);
+  for (let i = 1; ids.length < Math.min(total, MAX_PLAYERS) && names.length; i++) {
+    if (ids.includes(`bot-${i}`)) continue;
+    ids.push(`bot-${i}`); u[`players/bot-${i}`] = names.pop();
+  }
+  update(ref(db, `rooms/${code}`), u).catch(fail);
+}
+function play(on) {
+  if (on && !players[me] && Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
+  (on ? set(at(`players/${me}`), meta.name) : remove(at(`players/${me}`))).catch(fail);
 }
 const turnAway = (id) => remove(at(`requests/${id}`)).catch(fail);
 function kick(id, ban) {
-  if (!confirm(`${ban ? 'Ban' : 'Remove'} ${nameOf(id)}${ban ? ' from this table' : ''}?`)) return;
+  if (!(isBot(id) && !engine) && !confirm(`${ban ? 'Ban' : 'Remove'} ${nameOf(id)}${ban ? ' from this table' : ''}?`)) return;
   update(ref(db, `rooms/${code}`), { [`players/${id}`]: null, ...(ban ? { [`banned/${id}`]: true } : {}) }).catch(fail);
 }
 let lock;
@@ -287,6 +309,10 @@ function send(v) {
   sent = { k, v };
   set(at(`input/${me}`), { k, v }).catch((e) => { sent = {}; fail(e); render(); });
   render();
+}
+function ask(bot, q, about = '') {
+  set(at(`input/${me}`), { k: pub.step, v: `ask|${bot}|${q}|${about}|${Math.floor(secure() * 1e9)}` }).catch(fail);
+  asking = null; render();
 }
 const myChoice = () => (sent.k === pub.step ? sent.v : priv && priv.step === pub.step ? priv.mine || (priv.picks || {})[me] : null) || null;
 
@@ -307,7 +333,7 @@ function render() {
   document.body.dataset.uid = me || '';
   const hostAway = screen === 'room' && meta && !isHost() && presence[meta.host] === false;
   $('banner').hidden = !hostAway && !(pub && pub.paused && screen === 'room');
-  $('banner').textContent = hostAway ? 'The narrator stepped away. The game waits for them.' : 'The narrator paused the game.';
+  $('banner').textContent = hostAway ? `${meta.name} stepped away. The game waits for them.` : 'The game is paused.';
   const typing = { name: $('name') && $('name').value, code: $('code') && $('code').value, pin: $('pin') && $('pin').value };
   const open = [...document.querySelectorAll('details[open]')].map((d) => d.id);
   const focus = document.activeElement && document.activeElement.dataset.f;
@@ -316,6 +342,7 @@ function render() {
   for (const id of ['name', 'code', 'pin']) if ($(id) && typing[id]) $(id).value = typing[id];
   for (const id of open) if ($(id)) $(id).open = true;
   if (focus) { const f = [...document.querySelectorAll('[data-f]')].find((x) => x.dataset.f === focus); if (f) f.focus({ preventScroll: true }); }
+  const talk = $('talk'); if (talk) talk.scrollTop = talk.scrollHeight;
   const key = screen + (pub ? pub.step : '');
   if (key !== drawn) { drawn = key; scrollTo(0, 0); }
   drawClock();
@@ -337,9 +364,9 @@ const home = () => [
     h('label', {}, 'PIN', h('input', { id: 'pin', class: 'code', maxlength: '4', inputmode: 'numeric', autocomplete: 'off' })),
     btn('Join the table', joinRoom, 'main')),
   h('div', { class: 'stack rule' },
-    h('h2', {}, 'Or run the game'),
-    p('small', `You\u2019ll be the narrator: you deal, call the nights and keep order, but you don\u2019t play. You need ${MIN_PLAYERS} to ${MAX_PLAYERS} other people.`),
-    btn('Narrate a new game', createRoom)),
+    h('h2', {}, 'Or open your own'),
+    p('small', `A game takes ${MIN_PLAYERS} to ${MAX_PLAYERS} players. Short of people? Bots can fill the empty seats.`),
+    btn('Open a new table', createRoom)),
   howTo(),
 ];
 const howTo = () => h('details', { class: 'rule', id: 'howto' }, h('summary', {}, 'How to play'), h('div', { class: 'stack' },
@@ -354,7 +381,12 @@ const waiting = () => [
 ];
 const msg = () => [p('say', message), btn('Back to the start', () => { screen = 'home'; render(); }, 'main')];
 
-const room = () => (pub ? (isHost() ? table() : playing()) : lobby());
+const room = () => {
+  if (!pub) return lobby();
+  if (!isHost()) return playing();
+  if (!engine || !pub.auto || pub.phase === 'over') return table();
+  return [...playing(), hostTools()];
+};
 
 function lobby() {
   const ids = Object.keys(players), n = ids.length, ok = n >= MIN_PLAYERS;
@@ -366,10 +398,17 @@ function lobby() {
     h('div', { class: 'stack rule' },
       h('h2', {}, `At the table: ${n}`),
       h('ul', { class: 'list' },
-        h('li', {}, h('span', { class: 'who' }, meta.name), h('span', { class: 'off' }, 'Narrator')),
-        ids.map((id) => h('li', {}, h('span', { class: 'who' }, players[id]),
-          presence[id] === false && h('span', { class: 'off' }, 'Offline'),
-          isHost() && [btn('Remove', () => kick(id), 'slim'), btn('Ban', () => kick(id, true), 'slim')])))),
+        h('li', {}, h('span', { class: 'who' }, meta.name), h('span', { class: 'off' }, players[meta.host] ? 'Host' : 'Narrator')),
+        ids.filter((id) => id !== meta.host).map((id) => h('li', {}, h('span', { class: 'who' }, players[id]),
+          isBot(id) ? h('span', { class: 'off' }, 'Bot') : presence[id] === false && h('span', { class: 'off' }, 'Offline'),
+          isHost() && [btn('Remove', () => kick(id), 'slim'), !isBot(id) && btn('Ban', () => kick(id, true), 'slim')])))),
+    isHost() && n < MAX_PLAYERS && h('div', { class: 'stack' },
+      h('div', { class: 'row' }, btn('Add a bot', () => addBots(n + 1), 'slim'), [8, 12, 16].filter((t) => t > n + 1).map((t) => btn(`Fill to ${t}`, () => addBots(t), 'slim'))),
+      p('small', 'Bots can\u2019t hear your call. During the day, tap one to question it.')),
+    isHost() && h('div', { class: 'stack rule' },
+      h('h2', {}, 'Your seat'),
+      h('div', { class: 'row' }, [[true, 'I\u2019m playing'], [false, 'I\u2019m narrating']].map(([on, t]) => btn(t, () => play(on), !!players[me] === on ? 'main' : '', { 'aria-pressed': String(!!players[me] === on) }))),
+      p('small', players[me] ? 'The narrator is automatic. This device deals, so it holds everyone\u2019s cards out of sight.' : 'You\u2019ll read the lines, see every card and keep order.')),
     isHost() ? [
       h('label', {}, 'Time to argue each day', h('select', { id: 'day', onchange: (e) => store.set('day', e.target.value) },
         [2, 3, 5, 8, 12].map((m) => h('option', { value: String(m), selected: m === Number(store.get('day') || 5) }, `${m} minutes`)))),
@@ -396,13 +435,13 @@ async function share() {
 }
 
 // name cards; pick(id) makes them tappable
-function seats({ note = () => null, pick, can = () => true, chosen = [] } = {}) {
+function seats({ note = () => null, pick, can = () => true, chosen = [], only = () => true } = {}) {
   return h('div', { class: 'seats' }, pub.players.map(({ id, name, dead }) => {
     const on = chosen.includes(id);
     const body = [h('b', {}, name + (id === me ? ' (you)' : '')),
-      h('small', {}, [note(id), dead && { night: 'Murdered', vote: 'Executed', left: 'Left town' }[dead], !dead && presence[id] === false && 'Offline'].filter(Boolean).join('. ') || null)];
+      h('small', {}, [isBot(id) && 'Bot', note(id), dead && { night: 'Murdered', vote: 'Executed', left: 'Left town' }[dead], !dead && presence[id] === false && 'Offline'].filter(Boolean).join('. ') || null)];
     const cls = `seat${dead ? ' dead' : ''}${on ? ' chosen' : ''}`;
-    return pick && !dead
+    return pick && !dead && only(id)
       ? h('button', { type: 'button', class: cls, disabled: !can(id), 'aria-pressed': String(on), 'data-f': 's' + id, onclick: () => pick(id) }, body)
       : h('div', { class: cls }, body);
   }));
@@ -447,12 +486,12 @@ const hand = () => h('div', { class: 'hand rule' }, handCard(), h('p', { id: 'se
 function playing() {
   if (!priv || !pub.players.some((x) => x.id === me)) return [heading(), p('say', pub.say), p('', 'You\u2019ll be dealt in next game.'), btn('Leave the table', leave)];
   const dead = pub.players.find((x) => x.id === me).dead;
-  const out = btn('Leave the table', leave);
+  const out = btn(isHost() ? 'Close the table' : 'Leave the table', leave);
   if (pub.phase === 'over') return [...ending(), out];
   if (dead) return [heading(), p('say', pub.say), p('', 'You\u2019re dead. Keep your mouth shut and enjoy the show: you can see every card now.'),
-    seats({ note: (id) => [priv.roles && ROLE[priv.roles[id]], voteNote(id)].filter(Boolean).join('. ') }), logbook(), out];
+    chat(), seats({ note: (id) => [priv.roles && ROLE[priv.roles[id]], voteNote(id)].filter(Boolean).join('. ') }), logbook(), out];
   const mine = myChoice();
-  return [heading(), p('say', pub.say), ...action(mine), pub.phase !== 'night' && pub.phase !== 'deal' && hand(), pub.phase !== 'night' && logbook(), out];
+  return [heading(), p('say', pub.say), chat(), ...action(mine), pub.phase !== 'night' && pub.phase !== 'deal' && hand(), pub.phase !== 'night' && logbook(), out];
 }
 
 function action(mine) {
@@ -478,13 +517,15 @@ function action(mine) {
     }
     case 'day': {
       const on = sent.k === pub.step ? sent.v === 'ready' : has;
-      const alive = pub.players.filter((x) => !x.dead).length;
-      return [seats({ note: (id) => pub.in.includes(id) && 'Ready for names' }),
+      const alive = pub.players.filter((x) => !x.dead && !isBot(x.id)).length;
+      return [seats({ only: isBot, chosen: asking ? [asking.bot] : [], pick: (id) => { asking = asking && asking.bot === id ? null : { bot: id }; render(); if (asking) $('ask').scrollIntoView({ block: 'nearest' }); },
+        note: (id) => (isBot(id) ? !pub.players.find((x) => x.id === id).dead && 'Tap to question' : pub.in.includes(id) && 'Ready for names') }),
+        asking && questions(),
         btn(on ? 'Keep arguing' : 'I\u2019m ready to name names', () => send(on ? 'wait' : 'ready'), on ? '' : 'main'),
         p('small', `${pub.in.length} of ${alive} ready. A majority ends the argument early.`)];
     }
     case 'nominate':
-      if (mine) return [p('lede', `Your ballot: ${mine.split(',').map(nameOf).join(' and ')}. Only the narrator sees it.`), seats({ note: (id) => pub.in.includes(id) && 'Ballot in' })];
+      if (mine) return [p('lede', `Your ballot: ${mine.split(',').map(nameOf).join(' and ')}. ${pub.auto ? 'Nobody else sees it.' : 'Only the narrator sees it.'}`), seats({ note: (id) => pub.in.includes(id) && 'Ballot in' })];
       return [p('', 'Pick two people.'),
         seats({ chosen: ballot, note: (id) => pub.in.includes(id) && 'Ballot in', pick: (id) => { ballot = ballot.includes(id) ? ballot.filter((x) => x !== id) : [...ballot, id].slice(-2); render(); } }),
         btn('Hand in your ballot', () => send(ballot.join(',')), 'main', { disabled: ballot.length !== 2 })];
@@ -499,6 +540,23 @@ function action(mine) {
   }
   return [];
 }
+function questions() {
+  const { bot, q } = asking;
+  const alive = pub.players.filter((x) => !x.dead && x.id !== bot);
+  return h('div', { class: 'narrator', id: 'ask' },
+    h('h2', {}, q ? `${QUESTIONS[q].menu}` : `Ask ${nameOf(bot)}`),
+    h('div', { class: 'row' }, q
+      ? alive.map((x) => btn(x.name, () => ask(bot, q, x.id), 'slim', { 'data-f': 'a' + x.id }))
+      : Object.entries(QUESTIONS).map(([k, x]) => btn(x.menu || x.text, () => { if (x.about) { asking = { bot, q: k }; render(); } else ask(bot, k); }, 'slim', { 'data-f': 'q' + k }))),
+    p('small', 'Everyone sees the question and the answer. You get 6 a day.'));
+}
+const chat = () => pub.talk && pub.talk.length > 0 && h('ul', { class: 'talk', id: 'talk', 'aria-live': 'polite', tabindex: '0', 'aria-label': 'Table talk' },
+  pub.talk.map((t) => h('li', { class: t.from === 'narrator' ? 'aside' : null }, t.from !== 'narrator' && h('b', {}, nameOf(t.from), t.to ? ` to ${nameOf(t.to)}` : '', ' '), t.text)));
+const hostTools = () => h('details', { class: 'rule', id: 'tools' }, h('summary', {}, 'Run the table'), h('div', { class: 'stack' },
+  h('div', { class: 'row' },
+    btn(engine.g.paused ? 'Resume' : 'Pause', narrate((e, t) => e.pause(!e.g.paused, t)), 'slim', { 'data-f': 'pause' }),
+    btn('Add 15 seconds', narrate((e) => e.addTime(15000)), 'slim', { 'data-f': 'more' })),
+  h('ul', { class: 'list' }, engine.alive().filter((id) => id !== me).map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))));
 function onTrial(pick, mine) {
   return h('div', { class: 'seats' }, pub.trial.map((id) => {
     const body = [h('b', {}, nameOf(id)), h('small', {}, voteNote(id) || (pub.phase === 'defence' ? (pub.trial[pub.speaker] === id ? 'Speaking' : 'On trial') : 'No votes'))];
@@ -531,6 +589,7 @@ function table() {
   const sawLast = g.notes[g.notes.length - 1];
   return [heading(),
     h('div', { class: 'stack' }, p('small', 'Read this out'), p('say', g.say)),
+    chat(),
     h('div', { class: 'narrator' },
       acting && p('', `Awake: ${acting}`),
       g.phase === 'night' && g.role === 'sheriff' && sawLast && sawLast.night === g.night && p('', `${nameOf(sawLast.id)} is ${A_ROLE[sawLast.role]}. Their screen shows it.`),

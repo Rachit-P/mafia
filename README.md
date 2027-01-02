@@ -1,6 +1,6 @@
 # Mafia
 
-The parlor game, with the house rules from the Founders Fund show, played in any web browser. One person narrates and 5 to 16 others play, each on their own phone or laptop. Talk over a video call or around a table; the game handles the cards, nights, ballots, trials and clocks.
+The parlor game, with the house rules from the Founders Fund show, played in any web browser. 5 to 16 players, each on their own phone or laptop, with an automatic narrator or one of you narrating. Bots can fill empty seats, so you can play short-handed or try it alone. Talk over a video call or around a table; the game handles the cards, nights, ballots, trials and clocks.
 
 ## Rules
 - **Cards:** Jacks are mafia (1 to 4, by table size; 3 at a table of 12), the Ace is the angel, the King is the sheriff, everyone else is a townsperson. Lying is encouraged.
@@ -10,10 +10,17 @@ The parlor game, with the house rules from the Founders Fund show, played in any
 
 Where the show is silent, this game picks: ballot ties are drawn by lot, a tied vote is retaken once and then nobody dies, and mafia who can't agree in 30 seconds kill their most-picked target.
 
-## How it works
-Same setup as Concur: a static site on GitHub Pages (`public/`) plus Firebase Realtime Database with anonymous sign-in. There is no server. The narrator's browser runs `public/engine.js`, deals, and publishes what each person may see. `database.rules.json` makes each card readable only by its owner and the narrator, and ballots and night picks only by the narrator. The narrator sees everything, which is why they don't play.
+## Bots and the automatic narrator
+In the lobby the host can add bots one at a time or fill the table to 8, 12 or 16. If the table is full, a real player who is let in takes a bot's seat. The host chooses **I'm playing** (the narrator is automatic) or **I'm narrating**.
 
-The narrator's tab must stay open. If it reloads or sleeps, the game waits and then picks up where it was. Rooms stop working after 24 hours.
+Bots act at night, write ballots, defend themselves and vote. They can't hear your call. During the day, tap a bot to ask it one of seven set questions; everyone sees the question and its scripted answer. Asking "Would you vote out...?" can sway a bot. Bot mafia follow a human partner's pick. Bots never end a discussion early, and each one decides only from what its own seat could see.
+
+Every line lives in `public/lines.js`. To add your own, put `{n}` (the victim), `{a}` or `{b}` where a name should go.
+
+## How it works
+Same setup as Concur: a static site on GitHub Pages (`public/`) plus Firebase Realtime Database with anonymous sign-in. There is no server. The host's browser runs `public/engine.js` and the bots (`public/bots.js`), deals, and publishes what each person may see. `database.rules.json` makes each card readable only by its owner and the host, and ballots and night picks only by the host. When the host plays, the page never shows them anything extra, but the cards are in their browser and someone technical could dig them out. For a serious game, have the host narrate.
+
+The host's tab must stay open. If it reloads or sleeps, the game waits and then picks up where it was. Rooms stop working after 24 hours.
 
 ## Security
 - **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people.
@@ -23,7 +30,7 @@ The narrator's tab must stay open. If it reloads or sleeps, the game waits and t
 - **Stop new rooms:** in the Firebase console, Realtime Database > Data, add `config/creationLocked` = `true`. Delete it to allow them again.
 - **Emergency stop:** in the Rules tab, publish `{"rules": {".read": false, ".write": false}}`. Publish `database.rules.json` again to reopen.
 
-Each limit is per anonymous sign-in, and a determined script can make many of those. App Check (below) is what blocks scripts, so turn it on. The narrator sees every card, so pick someone you trust.
+Each limit is per anonymous sign-in, and a determined script can make many of those. App Check (below) is what blocks scripts, so turn it on. The host's browser holds every card, so pick a host you trust.
 
 ## Going live (once)
 1. Create a project at https://console.firebase.google.com (the free Spark plan is enough). Use a new project, not Concur's: deploying these rules would replace that game's.
@@ -40,8 +47,8 @@ Needs Node 22+, Java and the Firebase CLI.
 
 ```bash
 npm ci
-npm test            # rules engine, 300 simulated games, safety checks
-npm run test:emu    # database rules and a full 6-browser game, in the emulators
+npm test            # rules engine, bots, hundreds of simulated games, safety checks
+npm run test:emu    # database rules and full browser games, in the emulators
 npm run dev         # http://127.0.0.1:5173 against the emulators
 ```
 

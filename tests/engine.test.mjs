@@ -160,6 +160,7 @@ test('300 random games of every size all finish with a correct winner', () => {
     const bad = t.of('mafia').length, good = t.e.alive().length - bad;
     assert.equal(t.g.winner, bad === 0 ? 'town' : 'mafia'); if (bad) assert.ok(bad >= good);
     wins[t.g.winner]++;
+    assert.doesNotMatch(JSON.stringify(t.g.log) + t.g.say, /\{\w\}/);
     Engine.prototype.publicView.call(new Engine(JSON.parse(JSON.stringify(t.g)))); // survives a save
   }
   assert.ok(wins.mafia > 20 && wins.town > 5, JSON.stringify(wins));

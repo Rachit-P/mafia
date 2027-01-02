@@ -9,8 +9,8 @@ export const MAX_PLAYERS = 16;
 export const mafiaCount = (n) => (n < 7 ? 1 : n < 11 ? 2 : n < 15 ? 3 : 4);
 
 const S = 1000;
-const T = { deal: 45 * S, night: 30 * S, nominate: 60 * S, defence: 15 * S, vote: 30 * S, verdict: 12 * S };
-const MAX_QUESTIONS = 6;                     // per person per day
+export const T = { deal: 45 * S, night: 30 * S, nominate: 60 * S, defence: 15 * S, vote: 30 * S, verdict: 12 * S };
+export const MAX_QUESTIONS = 6;                     // per person per day
 const NIGHT = ['mafia', 'angel', 'sheriff'];
 
 // Every legal phase change. Anything else is a bug and throws instead of limping on.

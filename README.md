@@ -22,6 +22,8 @@ Same setup as Concur: a static site on GitHub Pages (`public/`) plus Firebase Re
 
 The host's tab must stay open. If it reloads or sleeps, the game waits and then picks up where it was. Rooms stop working after 24 hours.
 
+Players can open **How to play** from the front page, the lobby, or the **?** at the top of the screen during a game; it jumps to the step the game is on. Send `<your link>#how-to-play` to people before game night. Its words are in `public/guide.js`.
+
 ## Security
 - **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people.
 - **Limits, enforced by the database:** one PIN guess per 5 seconds per person, one join request per second per room, one open room per person, one new room per 30 seconds.

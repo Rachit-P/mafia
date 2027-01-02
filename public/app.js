@@ -10,6 +10,7 @@ import {
 import { firebaseConfig, recaptchaSiteKey } from './firebase-config.js';
 import { Engine, MIN_PLAYERS, MAX_PLAYERS, mafiaCount } from './engine.js';
 import { runBots } from './bots.js';
+import { guide, JUMPS } from './guide.js';
 import { QUESTIONS, BOT_NAMES, isBot, cleanName, freeName, nameKey } from './lines.js';
 
 const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -402,14 +403,16 @@ function render() {
   const talk = $('talk'); if (talk) talk.scrollTop = talk.scrollHeight;
   const key = screen + (pub ? pub.step : '');
   if (key !== drawn) { drawn = key; scrollTo(0, 0); }
+  markGuide();
   drawClock();
 }
 function drawClock() {
-  const c = $('clock');
-  if (!c || !pub || !pub.deadline) return;
+  if (!pub || !pub.deadline) return;
   const left = Math.max(0, Math.ceil((pub.deadline - (pub.paused || now())) / 1000));
-  c.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-  c.classList.toggle('low', left <= 10);
+  for (const c of [$('clock'), $('guide-clock')]) if (c) {
+    c.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    c.classList.toggle('low', left <= 10);
+  }
 }
 
 const home = () => [
@@ -424,16 +427,12 @@ const home = () => [
     h('h2', {}, 'Or open your own'),
     p('small', `A game takes ${MIN_PLAYERS} to ${MAX_PLAYERS} players. Short of people? Bots can fill the empty seats.`),
     btn('Open a new table', createRoom)),
-  howTo(),
+  helpButton(),
 ];
-const howTo = () => h('details', { class: 'rule', id: 'howto' }, h('summary', {}, 'How to play'), h('div', { class: 'stack' },
-  p('', 'Everyone is dealt one secret card. Jacks are the mafia, the Ace is the angel, the King is the sheriff, and everyone else is a townsperson. You may lie about yours.'),
-  p('', 'Each night the mafia agree on someone to kill, the angel picks someone to save, and the sheriff learns one person\u2019s exact role. The angel can save themself, but nobody twice in a row.'),
-  p('', 'Each day the town argues, then everybody secretly writes down two names. The two most-named go on trial with 15 seconds each to defend themselves, and the rest vote in the open. The loser dies. Nobody is told what card they held.'),
-  p('', 'The town wins when every mafia member is dead. The mafia win once they equal or outnumber everyone else.')));
 const waiting = () => [
   h('h2', {}, `Table ${code}`),
   p('say', `Waiting for ${meta.name} to let you in.`),
+  helpButton(),
   btn('Cancel', leave),
 ];
 const msg = () => [p('say', message), btn('Back to the start', () => { screen = 'home'; render(); }, 'main')];
@@ -474,7 +473,7 @@ function lobby() {
         p('small', ok ? `${mafiaCount(n)} mafia, 1 angel, 1 sheriff, ${n - mafiaCount(n) - 2} townspeople.` : `You need at least ${MIN_PLAYERS} players. ${MIN_PLAYERS - n} to go.`),
         btn('Close the table', leave)),
     ] : [p('lede', `${meta.name} will deal when everyone is here.`), btn('Leave the table', leave)],
-    howTo(),
+    helpButton(),
   ];
 }
 const askers = () => {
@@ -503,9 +502,11 @@ function seats({ note = () => null, pick, can = () => true, chosen = [], only = 
       : h('div', { class: cls }, body);
   }));
 }
-const heading = () => h('div', { class: 'bar' },
-  h('h2', {}, { deal: 'The deal', night: `Night ${pub.night}`, over: pub.winner === 'mafia' ? 'The mafia win' : 'The town wins' }[pub.phase] || `Day ${pub.night}`),
-  pub.deadline && h('span', { id: 'clock', class: 'clock', role: 'timer' }));
+const title = () => ({ deal: 'The deal', night: `Night ${pub.night}`, over: pub.winner === 'mafia' ? 'The mafia win' : 'The town wins' }[pub.phase] || `Day ${pub.night}`);
+const heading = () => h('div', { class: 'bar top' },
+  h('h2', {}, title()),
+  pub.deadline && h('span', { id: 'clock', class: 'clock', role: 'timer' }),
+  btn('?', openGuide, 'help', { 'aria-label': 'How to play', title: 'How to play', 'data-f': 'help' }));
 const logbook = () => pub.log.length > 0 && h('details', { class: 'rule', id: 'log' }, h('summary', {}, 'The record so far'),
   h('ul', { class: 'log' }, pub.log.map((t) => h('li', {}, t))));
 const voteNote = (id) => {
@@ -663,5 +664,54 @@ function table() {
       h('ul', { class: 'list' }, engine.alive().map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))),
     btn('Close the table', leave)];
 }
+
+// ---------- how to play ----------
+// It opens over the game, which carries on underneath. The address gets #how-to-play, so the phone's
+// back button closes it and the link can be sent to people before game night.
+const HASH = '#how-to-play';
+let pushed = false;                          // did we add the history entry, or did they arrive with it?
+const helpButton = () => btn('How to play', openGuide, '', { 'data-f': 'help' });
+function openGuide() {
+  if (location.hash !== HASH) { history.pushState(null, '', HASH); pushed = true; }
+  showGuide();
+}
+function showGuide() {
+  const d = $('guide');
+  if (d.open) return;
+  const go = (id) => { const s = d.querySelector(id); if (s) s.scrollIntoView({ block: 'start' }); };
+  d.replaceChildren(
+    h('div', { class: 'guide-head' }, h('h1', { id: 'guide-title', tabindex: '-1', autofocus: true }, 'How to play'),
+      h('nav', { 'aria-label': 'Jump to' }, JUMPS.map(([id, t]) => btn(t, () => go(`#guide-${id}`), 'jump')))),
+    h('div', { class: 'guide-body', tabindex: '0', role: 'region', 'aria-label': 'Guide' }, guide(h, { hosting: screen === 'room' && isHost() && !pub })),
+    h('div', { class: 'guide-foot' }, h('p', { id: 'guide-now', 'aria-live': 'polite' }), h('span', { id: 'guide-clock', class: 'clock' }), btn('', () => d.close(), 'main', { id: 'guide-close' })));
+  for (const x of d.querySelectorAll('details')) x.addEventListener('toggle', () => { if (x.open && d.open && !x.querySelector('ol')) x.scrollIntoView({ block: 'nearest' }); });
+  d.showModal();
+  markGuide(); drawClock();
+  go('[aria-current]');
+}
+$('guide').addEventListener('close', () => {
+  if ($('guide').open) return;               // closed and reopened in a blink
+  $('guide').replaceChildren();
+  if (location.hash === HASH) { if (pushed) history.back(); else history.replaceState(null, '', location.pathname + location.search); }
+  pushed = false;
+});
+window.addEventListener('popstate', () => { if (location.hash === HASH) showGuide(); else if ($('guide').open) $('guide').close(); });
+// Marks the step the game is on, and says so if the game needs the reader.
+function markGuide() {
+  if (!$('guide').open) return;
+  const game = screen === 'room' && pub, step = game && (pub.phase === 'verdict' ? 'vote' : pub.phase), turn = game && myTurn();
+  for (const li of document.querySelectorAll('#guide [data-step]')) if (li.dataset.step === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+  const text = turn ? 'It\u2019s your turn.' : game ? title() : '';
+  if ($('guide-now').textContent !== text) $('guide-now').textContent = text;
+  $('guide-now').classList.toggle('turn', !!turn);
+  $('guide-clock').hidden = !game || !pub.deadline;
+  $('guide-close').textContent = game ? 'Back to the game' : 'Close';
+}
+function myTurn() {
+  const seat = pub.players.find((x) => x.id === me);
+  if (!seat || seat.dead || !priv || pub.paused || myChoice()) return false;
+  return { deal: true, nominate: true, night: pub.role === priv.role, defence: pub.trial[pub.speaker] === me, vote: !pub.trial.includes(me) }[pub.phase] || false;
+}
+if (location.hash === HASH) showGuide();
 
 start();                                     // last, once everything above is defined

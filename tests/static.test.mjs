@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 const file = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-const own = ['app.js', 'engine.js', 'bots.js', 'lines.js', 'ticker.js', 'firebase-config.js', 'index.html'].map((f) => 'public/' + f);
+const own = ['app.js', 'engine.js', 'bots.js', 'lines.js', 'guide.js', 'ticker.js', 'firebase-config.js', 'index.html'].map((f) => 'public/' + f);
 
 test('no HTML injection or eval in our code', () => {
   for (const f of own) assert.doesNotMatch(file(f), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function/, f);
@@ -45,6 +45,11 @@ test('a name cannot be made to look like somebody else', async () => {
   for (const n of ['\u3164', ' ', '\u200d', '\u00ad']) assert.equal(cleanName(n), 'Guest');
   for (const n of ['Zo\u00eb', '\u0930\u091a\u093f\u0924', 'O\u2019Neil', '\u{1f468}\u200d\u{1f4bb} Sam']) assert.equal(freeName(n, ['Ann']), n);
   assert.ok(freeName('\u{1f600}'.repeat(10), ['\u{1f600}'.repeat(10)]).length <= 20);
+});
+test('every button the guide mentions is really in the game', () => {
+  const labels = [...file('public/guide.js').replace(/^\/\/.*$/gm, '').matchAll(/\[\[([^'[\]]+)\]\]/g)].map((m) => m[1]), app = file('public/app.js');
+  assert.ok(labels.length > 12);
+  for (const l of labels) assert.ok(app.includes(`'${l}'`), l);
 });
 test('the Firebase library is the exact reviewed build', () => {
   assert.equal(createHash('sha256').update(file('public/vendor/firebase.bundle.js')).digest('hex'), 'af1862a095677492adf35c6642e717fad7fe71a6acf6ae81e8b38a7275b717cc');

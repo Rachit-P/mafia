@@ -290,6 +290,46 @@ test('reloading while paused keeps the clock, and a held card survives the game 
   expect(problems).toEqual([]);
 });
 
+test('the guide opens over the game, follows it, and gets out of the way', async ({ page }) => {
+  const problems = [];
+  page.on('pageerror', (e) => problems.push(e.message));
+  const guide = page.locator('#guide'), now = page.locator('#guide-now'), step = guide.locator('[aria-current=step] h3');
+  await page.goto('/#how-to-play');                                   // the link works by itself
+  await expect(guide).toBeVisible(); await shot(page, 'guide-top');
+  await guide.getByRole('button', { name: 'Close' }).click();
+  await expect(guide).toBeHidden(); await expect(page).toHaveURL(/\/$/);
+  await page.getByLabel('Your name').fill('Ann');
+  await page.getByRole('button', { name: 'How to play' }).click();
+  await guide.getByRole('button', { name: 'Stuck?' }).click();
+  await guide.getByText('I can\u2019t get in').click();
+  await expect(guide.getByText('The PIN isn\u2019t in the invite link')).toBeInViewport();
+  await shot(page, 'guide-stuck');
+  await page.goBack();                                                // the phone's back button
+  await expect(guide).toBeHidden(); await expect(page.getByLabel('Your name')).toHaveValue('Ann');
+  await page.getByRole('button', { name: 'Open a new table' }).click();
+  await page.getByRole('button', { name: 'Fill to 8' }).click();
+  await page.getByRole('button', { name: 'Deal the cards' }).click();
+  await page.getByRole('button', { name: 'How to play' }).click();
+  await expect(step).toHaveText('Look at your card'); await expect(step).toBeInViewport();
+  await expect(now).toHaveText('It\u2019s your turn.');
+  await page.keyboard.press('Escape');
+  await expect(guide).toBeHidden();
+  await page.getByRole('button', { name: 'I\u2019ve seen my card' }).click();
+  await page.getByRole('button', { name: 'How to play' }).click();
+  await expect(step).toHaveText('Night'); await shot(page, 'guide-night');       // the step moves on while it is open
+  await expect(page.locator('#guide-clock')).toHaveText(/^0:[0-9]{2}$/);
+  await guide.getByRole('button', { name: 'Back to the game' }).click();
+  await expect(guide).toBeHidden(); await expect(page.getByText('Night 1')).toBeVisible(); await shot(page, 'guide-closed');
+  for (const w of [320, 1280]) {
+    await page.setViewportSize({ width: w, height: 640 });
+    await page.getByRole('button', { name: 'How to play' }).click();
+    expect(await page.evaluate(() => [...document.querySelectorAll('#guide, .guide-head, .guide-head nav, .guide-body, .guide-foot')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName))).toEqual([]);
+    await shot(page, `guide-${w}`);
+    await guide.getByRole('button', { name: 'Back to the game' }).click();
+  }
+  expect(problems).toEqual([]);
+});
+
 test('refuses to run inside another page', async ({ page }) => {
   await page.goto('/manifest.json');
   await page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/'; document.body.append(f); });

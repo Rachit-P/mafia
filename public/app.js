@@ -1,5 +1,6 @@
-// Mafia client. Every browser is either the narrator (runs engine.js and publishes what each
-// person may see) or a player (reads the table and their own card, writes their own choice).
+// Mafia client. The host's browser runs engine.js (and the bots) and publishes what each person may
+// see. Every other browser reads the table and its own card, and writes its own choice. The host
+// either narrates, or plays and leaves the talking to the automatic narrator.
 // Database text is only ever rendered as text nodes.
 import {
   initializeApp, initializeAppCheck, ReCaptchaV3Provider, initializeAuth, indexedDBLocalPersistence,
@@ -8,6 +9,8 @@ import {
 } from './vendor/firebase.bundle.js';
 import { firebaseConfig, recaptchaSiteKey } from './firebase-config.js';
 import { Engine, MIN_PLAYERS, MAX_PLAYERS, mafiaCount } from './engine.js';
+import { runBots } from './bots.js';
+import { QUESTIONS, BOT_NAMES, fill, isBot } from './lines.js';
 
 const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
@@ -49,12 +52,17 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 // ---------- state ----------
 let db, me, code = null, unsubs = [], offset = 0;
 let screen = 'home';                       // home | wait | room | msg
+let visit = 0;                             // goes up on every arrival or exit, so late replies to an old visit are dropped
+let busy = false;                          // opening or joining a table
+let shown = 0;                             // the step on screen, which can lag `pub` while a finger is down
 let message = '';
 let pin = '';                             // narrator only
 let meta = null, players = {}, presence = {}, requests = {}, pub = null, priv = null;
-let sent = {}, ballot = [], peek = false;  // my latest choice, half-filled ballot, card held up
+let sent = {}, ballot = [], asking = null, peek = false;  // my latest choice, half-filled ballot, card held up
 let engine = null, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
-const now = () => Date.now() + offset;
+let clockKnown;
+const clockReady = new Promise((r) => { clockKnown = r; });
+const now = () => Math.floor(Date.now() + offset);
 const at = (path) => ref(db, `rooms/${code}/${path}`);
 const isHost = () => !!meta && meta.host === me;
 const nameOf = (id) => (pub && pub.players.find((x) => x.id === id) || {}).name || players[id] || 'Someone';
@@ -78,6 +86,8 @@ function start() {
     connectDatabaseEmulator(db, location.hostname, 9000);
   }
   onValue(ref(db, '.info/serverTimeOffset'), (s) => { offset = s.val() || 0; });
+  // The offset reads 0 until the first connection, so only trust the clock after that.
+  onValue(ref(db, '.info/connected'), (s) => { if (s.val()) clockKnown(); });
   onAuthStateChanged(auth, (u) => { if (u && u.uid !== me) { me = u.uid; boot(); } });
   signInAnonymously(auth).catch((e) => { console.error(e); screen = 'msg'; message = 'Couldn\u2019t connect. Check your connection, then reload.'; render(); });
 }
@@ -103,7 +113,9 @@ function myName() {
   store.set('name', n);
   return n;
 }
-async function createRoom() {
+// One of these at a time: two quick taps must not open two tables or join while opening.
+const once = (f) => async () => { if (busy) return toast('Still working on that\u2026'); busy = true; try { await f(); } finally { busy = false; } };
+const createRoom = once(async () => {
   const name = myName(); if (!name) return;
   try {
     if ((await get(ref(db, 'config/creationLocked'))).val() === true) return toast('New tables are switched off right now.');
@@ -114,12 +126,14 @@ async function createRoom() {
       const c = Array.from({ length: 5 }, () => LETTERS[Math.floor(secure() * LETTERS.length)]).join('');
       try {
         await update(ref(db), { [`rooms/${c}/meta`]: { host: me, name, createdAt: serverTimestamp() }, [`rooms/${c}/pin`]: newPin, [`hostOf/${me}`]: c, [`limits/${me}/room`]: serverTimestamp() });
-        return enter(c, { host: me, name });
-      } catch (e) { if (i >= 3) throw e; }
+      } catch (e) { if (i >= 3) throw e; continue; }
+      // Playing by default. If this one write fails, the lobby can still seat them.
+      await set(ref(db, `rooms/${c}/players/${me}`), name).catch(console.error);
+      return enter(c, { host: me, name });
     }
   } catch (e) { console.error(e); toast('Couldn\u2019t open a table. Wait half a minute and try again.'); }
-}
-async function joinRoom() {
+});
+const joinRoom = once(async () => {
   const name = myName(); if (!name) return;
   const c = $('code').value.trim().toUpperCase();
   try {
@@ -137,33 +151,43 @@ async function joinRoom() {
     }
     wait(c, m);
   } catch (e) { fail(e); }
-}
+});
 function wait(c, m) {
+  cleanup();
+  const v = visit;
   code = c; meta = m; screen = 'wait'; store.set('room', c); render();
-  const u = onValue(at(`requests/${me}`), async (s) => {
+  const closed = () => { if (visit === v) leaveTo('This table has closed.'); };
+  unsubs.push(onValue(at(`requests/${me}`), async (s) => {
     if (s.exists()) return;
-    u();
-    if (code !== c || screen !== 'wait') return;
-    if ((await get(at(`players/${me}`))).exists()) enter(c, m);
-    else leaveTo('The narrator didn\u2019t let you in this time.');
-  }, () => leaveTo('This table has closed.'));
-  unsubs.push(u);
+    // A dropped connection here is not an answer, so ask again until there is one.
+    while (visit === v) {
+      try {
+        const seated = (await get(ref(db, `rooms/${c}/players/${me}`))).exists();
+        if (visit !== v) return;
+        return seated ? enter(c, m) : leaveTo(`${m.name} didn\u2019t let you in this time.`);
+      } catch (e) { console.error(e); await new Promise((r) => setTimeout(r, 2000)); }
+    }
+  }, closed));
 }
 function enter(c, m) {
   cleanup();
+  const v = visit;
   code = c; meta = m; screen = 'room'; store.set('room', c);
-  const gone = () => { if (code === c) leaveTo(isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.'); };
+  const gone = () => { if (visit === v) leaveTo(isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.'); };
   const on = (path, cb) => unsubs.push(onValue(at(path), (s) => { cb(s.val()); render(); }, gone));
   unsubs.push(onValue(ref(db, '.info/connected'), (s) => {
     if (!s.val()) return;
-    onDisconnect(at(`presence/${me}`)).set(false).then(() => code === c && set(at(`presence/${me}`), true)).catch(() => {});
+    onDisconnect(at(`presence/${me}`)).set(false).then(() => visit === v && set(at(`presence/${me}`), true)).catch(() => {});
   }));
   unsubs.push(onValue(at('meta'), (s) => { if (!s.exists()) gone(); }, gone));
   on('presence', (v) => { presence = v || {}; });
   on('public', (v) => {
     const next = v ? parse(v) : null;
-    if (!next || !pub || next.step !== pub.step) { ballot = []; sent = {}; }
+    if (!next || !pub || next.step !== pub.step) { ballot = []; sent = {}; asking = null; }
     pub = next;
+    const here = (id) => pub.players.some((x) => x.id === id && !x.dead);
+    ballot = ballot.filter(here);                         // they may have left since
+    if (asking && !here(asking.bot)) asking = null;
   });
   if (isHost()) {
     on('pin', (v) => { pin = v || ''; });
@@ -172,19 +196,20 @@ function enter(c, m) {
       players = v || {};
       if (engine) { for (const id of engine.alive()) if (!players[id]) engine.remove(id, now()); publish(); }
     });
-    host(c);
+    host(v);
   } else {
     on('players', (v) => { players = v || {}; });
-    on(`private/${me}`, (v) => { priv = v ? parse(v) : null; });
+    on(`private/${me}`, (v) => { priv = v ? parse(v) : null; settle(); });
   }
   render();
 }
 function cleanup() {
+  visit++;
   for (const u of unsubs) u();
   unsubs = [];
   if (releaseLock) releaseLock();
   releaseLock = null; hosting = false; engine = null; lastRev = -1; lastPriv = {}; inputs = {};
-  players = {}; presence = {}; requests = {}; pub = null; priv = null; sent = {}; ballot = []; peek = false;
+  players = {}; presence = {}; requests = {}; pub = null; priv = null; sent = {}; ballot = []; asking = null; peek = false;
 }
 function leaveTo(text) {
   cleanup();
@@ -193,42 +218,52 @@ function leaveTo(text) {
   message = text || ''; screen = text ? 'msg' : 'home';
   render();
 }
-async function leave() {
+function leave() {
   const c = code, h0 = isHost(), waiting = screen === 'wait';
   if (!waiting && !confirm(h0 ? 'Close this table for everyone?' : 'Leave this table? You can\u2019t rejoin a game in progress.')) return;
-  cleanup();                                  // stop listening first, so our own exit is not "kicked"
-  try {
-    if (h0) { await remove(ref(db, `rooms/${c}`)); await remove(ref(db, `hostOf/${me}`)); }
-    else if (waiting) await remove(ref(db, `rooms/${c}/requests/${me}`));
-    else {
-      await onDisconnect(ref(db, `rooms/${c}/presence/${me}`)).cancel();
-      await update(ref(db, `rooms/${c}`), { [`presence/${me}`]: null, [`players/${me}`]: null });
-    }
-  } catch (e) { console.error(e); }
+  // Go home at once; the writes finish in order behind us, even if the connection is down right now.
   leaveTo('');
+  const done = (q) => q.catch((e) => console.error(e));
+  if (h0) { done(remove(ref(db, `rooms/${c}`))); done(remove(ref(db, `hostOf/${me}`))); }
+  else if (waiting) done(remove(ref(db, `rooms/${c}/requests/${me}`)));
+  else {
+    done(onDisconnect(ref(db, `rooms/${c}/presence/${me}`)).cancel());
+    done(update(ref(db, `rooms/${c}`), { [`presence/${me}`]: null, [`players/${me}`]: null }));
+  }
 }
 
 // ---------- narrator: run the game ----------
-async function host(c) {
+async function host(v) {
+  const c = code;
   // Only one tab may referee. A second one waits here until the first is closed.
   if (navigator.locks) {
-    await new Promise((got) => navigator.locks.request('mafia-' + c, () => {
-      got();
-      return new Promise((release) => { releaseLock = release; });
-    }));
-    if (code !== c || !isHost()) { if (releaseLock) releaseLock(); return; }
+    const release = await new Promise((got) => navigator.locks.request('mafia-' + c, () => new Promise((r) => got(r))));
+    if (visit !== v) return release();
+    releaseLock = release;
   }
-  try {
-    const saved = (await get(at('engine'))).val();
-    if (code !== c) return;
-    if (saved) engine = new Engine(parse(saved), secure);
-  } catch (e) { fail(e); return; }
+  // Load everything first, then start refereeing in one go. Half-loaded, the clock would run on guesses.
+  let saved, seated;
+  for (;;) {
+    try {
+      await clockReady;
+      saved = (await get(at('engine'))).val();
+      seated = (await get(at('players'))).val() || {};
+      break;
+    } catch (e) {
+      if (visit !== v) return;
+      fail(e);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    if (visit !== v) return;
+  }
+  if (visit !== v) return;
+  players = seated;
+  if (saved) {
+    const [room0, last] = store.get('last').split(' ');
+    engine = Engine.resume(parse(saved), { seen: room0 === c ? Number(last) : 0, now: now(), rng: secure });
+    for (const id of engine.alive()) if (!players[id]) engine.remove(id, now());   // left while we were away
+  }
   hosting = true;
-  if (engine) {                               // someone may have left while we were away
-    players = (await get(at('players'))).val() || {};
-    if (code !== c) return;
-    for (const id of engine.alive()) if (!players[id]) engine.remove(id, now());
-  }
   unsubs.push(onValue(at('input'), (s) => { inputs = s.val() || {}; takeInputs(); }));
   wake();
   render();
@@ -242,7 +277,9 @@ function publish() {
   if (!engine || engine.g.rev === lastRev) return;
   lastRev = engine.g.rev;
   const u = { public: JSON.stringify(engine.publicView()), engine: JSON.stringify(engine.g) };
+  if (engine.g.order.includes(me)) { priv = parse(JSON.stringify(engine.privateView(me))); settle(); }
   for (const id of engine.g.order) {
+    if (isBot(id) || id === me) continue;
     const s = JSON.stringify(engine.privateView(id));
     if (lastPriv[id] !== s) { lastPriv[id] = s; u[`private/${id}`] = s; }
   }
@@ -250,31 +287,57 @@ function publish() {
   render();                                   // private picks change the narrator's view only
 }
 ticker.onmessage = () => {
-  if (hosting && engine) { engine.tick(now()); publish(); }
+  if (hosting && engine) {
+    engine.tick(now());
+    takeInputs();                             // again: a choice made while paused or offline still counts
+    runBots(engine, now());
+    publish();
+    store.set('last', `${code} ${engine.g.last}`);
+  }
   drawClock();
 };
-const narrate = (f) => () => { f(engine, now()); publish(); };
+const narrate = (f) => () => { if (!engine || shown !== engine.g.step) return; f(engine, now()); publish(); };
 function deal() {
+  if (!hosting || engine) return;
   const list = Object.entries(players).map(([id, name]) => ({ id, name }));
   for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(secure() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
-  lastRev = -1; lastPriv = {};
-  engine = Engine.deal(list, { now: now(), rng: secure, dayMs: Number(store.get('day') || 5) * 60000, step: now() });
+  lastRev = -1; lastPriv = {}; priv = null;
+  engine = Engine.deal(list, { auto: !!players[me], now: now(), rng: secure, dayMs: Number(store.get('day') || 5) * 60000, step: now() });
   publish(); wake(); render();
 }
 function backToLobby() {
-  engine = null; lastRev = -1; lastPriv = {};
-  update(ref(db, `rooms/${code}`), { public: null, engine: null, private: null }).catch(fail);
+  if (!engine || engine.g.phase !== 'over') return;
+  const old = engine, v = visit;
+  engine = null; priv = null; lastRev = -1; lastPriv = {};
+  update(ref(db, `rooms/${code}`), { public: null, engine: null, private: null })
+    .catch((e) => { if (visit === v && !engine) engine = old; fail(e); });
 }
 function admit(id) {
-  if (Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
+  // A person takes a bot's seat when the table is full.
+  const spare = Object.keys(players).length >= MAX_PLAYERS ? Object.keys(players).filter(isBot).pop() : null;
+  if (!spare && Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
   const taken = new Set([...Object.values(players), meta.name].map((n) => n.toLowerCase()));
   let name = requests[id];
   for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${requests[id].slice(0, 17)} ${i}`;
-  update(ref(db, `rooms/${code}`), { [`players/${id}`]: name, [`requests/${id}`]: null }).catch(fail);
+  update(ref(db, `rooms/${code}`), { [`players/${id}`]: name, [`requests/${id}`]: null, ...(spare ? { [`players/${spare}`]: null } : {}) }).catch(fail);
+}
+function addBots(total) {
+  const ids = Object.keys(players), u = {};
+  const taken = new Set([...Object.values(players), meta.name].map((n) => n.toLowerCase()));
+  const names = BOT_NAMES.filter((n) => !taken.has(n.toLowerCase())).sort(() => secure() - 0.5);
+  for (let i = 1; ids.length < Math.min(total, MAX_PLAYERS) && names.length; i++) {
+    if (ids.includes(`bot-${i}`)) continue;
+    ids.push(`bot-${i}`); u[`players/bot-${i}`] = names.pop();
+  }
+  update(ref(db, `rooms/${code}`), u).catch(fail);
+}
+function play(on) {
+  if (on && !players[me] && Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
+  (on ? set(at(`players/${me}`), meta.name) : remove(at(`players/${me}`))).catch(fail);
 }
 const turnAway = (id) => remove(at(`requests/${id}`)).catch(fail);
 function kick(id, ban) {
-  if (!confirm(`${ban ? 'Ban' : 'Remove'} ${nameOf(id)}${ban ? ' from this table' : ''}?`)) return;
+  if (!(isBot(id) && !engine) && !confirm(`${ban ? 'Ban' : 'Remove'} ${nameOf(id)}${ban ? ' from this table' : ''}?`)) return;
   update(ref(db, `rooms/${code}`), { [`players/${id}`]: null, ...(ban ? { [`banned/${id}`]: true } : {}) }).catch(fail);
 }
 let lock;
@@ -282,13 +345,33 @@ async function wake() { try { lock = await navigator.wakeLock.request('screen');
 document.addEventListener('visibilitychange', () => { if (!document.hidden && lock) wake(); });
 
 // ---------- player: send a choice ----------
-function send(v) {
-  const k = pub.step;
-  sent = { k, v };
-  set(at(`input/${me}`), { k, v }).catch((e) => { sent = {}; fail(e); render(); });
-  render();
+// `sent` is only a guess shown until the host confirms it in my private view. After that the host's
+// record is the truth, so a choice the host refused or voided never stays lit on screen.
+function current() {
+  if (!pub || shown !== pub.step) { toast('Too late. The game has moved on.'); render(); return false; }
+  if (pub.paused) { toast('The game is paused.'); return false; }
+  return true;
 }
-const myChoice = () => (sent.k === pub.step ? sent.v : priv && priv.step === pub.step ? priv.mine || (priv.picks || {})[me] : null) || null;
+function send(v) {
+  if (!current()) return;
+  const mine = { k: pub.step, v };
+  sent = mine;
+  set(at(`input/${me}`), mine).catch((e) => { if (sent === mine) sent = {}; fail(e); render(); });
+  const check = () => {
+    if (sent !== mine) return;
+    if (!pub.paused && presence[meta.host] !== false) { sent = {}; render(); } else setTimeout(check, 4000);
+  };
+  setTimeout(check, 4000);
+  settle(); render();
+}
+const recorded = () => (priv && pub && priv.step === pub.step && (priv.mine || (priv.picks || {})[me])) || null;
+function settle() { if (sent.v && recorded() === sent.v) sent = {}; }
+function ask(bot, q, about = '') {
+  if (!current()) return;
+  set(at(`input/${me}`), { k: pub.step, v: `ask|${bot}|${q}|${about}|${Math.floor(secure() * 1e9)}` }).catch(fail);
+  asking = null; render();
+}
+const myChoice = () => (sent.k === pub.step && sent.v) || recorded();
 
 // ---------- drawing ----------
 // Never rebuild the page under a finger: the tap would be lost. Catch up on release.
@@ -297,17 +380,18 @@ window.addEventListener('pointerdown', (e) => { pressing = e.target instanceof E
 for (const t of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(t, () => {
   if (peek) flip(false);
   pressing = false;
-  setTimeout(() => { if (stale && !pressing) render(); });
+  setTimeout(() => { if (stale && !pressing) render(); }, 80);   // after the click that follows a tap
 });
 function render() {
   if (pressing || peek) { stale = true; return; }
   stale = false;
+  shown = pub ? pub.step : 0;
   const time = screen === 'room' && pub && pub.phase === 'night' ? 'night' : 'day';
   document.body.dataset.time = time;
   document.body.dataset.uid = me || '';
   const hostAway = screen === 'room' && meta && !isHost() && presence[meta.host] === false;
   $('banner').hidden = !hostAway && !(pub && pub.paused && screen === 'room');
-  $('banner').textContent = hostAway ? 'The narrator stepped away. The game waits for them.' : 'The narrator paused the game.';
+  $('banner').textContent = hostAway ? `${meta.name} stepped away. The game waits for them.` : 'The game is paused.';
   const typing = { name: $('name') && $('name').value, code: $('code') && $('code').value, pin: $('pin') && $('pin').value };
   const open = [...document.querySelectorAll('details[open]')].map((d) => d.id);
   const focus = document.activeElement && document.activeElement.dataset.f;
@@ -316,6 +400,7 @@ function render() {
   for (const id of ['name', 'code', 'pin']) if ($(id) && typing[id]) $(id).value = typing[id];
   for (const id of open) if ($(id)) $(id).open = true;
   if (focus) { const f = [...document.querySelectorAll('[data-f]')].find((x) => x.dataset.f === focus); if (f) f.focus({ preventScroll: true }); }
+  const talk = $('talk'); if (talk) talk.scrollTop = talk.scrollHeight;
   const key = screen + (pub ? pub.step : '');
   if (key !== drawn) { drawn = key; scrollTo(0, 0); }
   drawClock();
@@ -337,9 +422,9 @@ const home = () => [
     h('label', {}, 'PIN', h('input', { id: 'pin', class: 'code', maxlength: '4', inputmode: 'numeric', autocomplete: 'off' })),
     btn('Join the table', joinRoom, 'main')),
   h('div', { class: 'stack rule' },
-    h('h2', {}, 'Or run the game'),
-    p('small', `You\u2019ll be the narrator: you deal, call the nights and keep order, but you don\u2019t play. You need ${MIN_PLAYERS} to ${MAX_PLAYERS} other people.`),
-    btn('Narrate a new game', createRoom)),
+    h('h2', {}, 'Or open your own'),
+    p('small', `A game takes ${MIN_PLAYERS} to ${MAX_PLAYERS} players. Short of people? Bots can fill the empty seats.`),
+    btn('Open a new table', createRoom)),
   howTo(),
 ];
 const howTo = () => h('details', { class: 'rule', id: 'howto' }, h('summary', {}, 'How to play'), h('div', { class: 'stack' },
@@ -354,7 +439,12 @@ const waiting = () => [
 ];
 const msg = () => [p('say', message), btn('Back to the start', () => { screen = 'home'; render(); }, 'main')];
 
-const room = () => (pub ? (isHost() ? table() : playing()) : lobby());
+const room = () => {
+  if (!pub) return lobby();
+  if (!isHost()) return playing();
+  if (!engine || !pub.auto || pub.phase === 'over') return table();
+  return [...playing(), hostTools()];
+};
 
 function lobby() {
   const ids = Object.keys(players), n = ids.length, ok = n >= MIN_PLAYERS;
@@ -366,10 +456,17 @@ function lobby() {
     h('div', { class: 'stack rule' },
       h('h2', {}, `At the table: ${n}`),
       h('ul', { class: 'list' },
-        h('li', {}, h('span', { class: 'who' }, meta.name), h('span', { class: 'off' }, 'Narrator')),
-        ids.map((id) => h('li', {}, h('span', { class: 'who' }, players[id]),
-          presence[id] === false && h('span', { class: 'off' }, 'Offline'),
-          isHost() && [btn('Remove', () => kick(id), 'slim'), btn('Ban', () => kick(id, true), 'slim')])))),
+        h('li', {}, h('span', { class: 'who' }, meta.name), h('span', { class: 'off' }, players[meta.host] ? 'Host' : 'Narrator')),
+        ids.filter((id) => id !== meta.host).map((id) => h('li', {}, h('span', { class: 'who' }, players[id]),
+          isBot(id) ? h('span', { class: 'off' }, 'Bot') : presence[id] === false && h('span', { class: 'off' }, 'Offline'),
+          isHost() && [btn('Remove', () => kick(id), 'slim'), !isBot(id) && btn('Ban', () => kick(id, true), 'slim')])))),
+    isHost() && n < MAX_PLAYERS && h('div', { class: 'stack' },
+      h('div', { class: 'row' }, btn('Add a bot', () => addBots(n + 1), 'slim'), [8, 12, 16].filter((t) => t > n + 1).map((t) => btn(`Fill to ${t}`, () => addBots(t), 'slim'))),
+      p('small', 'Bots can\u2019t hear your call. During the day, tap one to question it.')),
+    isHost() && h('div', { class: 'stack rule' },
+      h('h2', {}, 'Your seat'),
+      h('div', { class: 'row' }, [[true, 'I\u2019m playing'], [false, 'I\u2019m narrating']].map(([on, t]) => btn(t, () => play(on), !!players[me] === on ? 'main' : '', { 'aria-pressed': String(!!players[me] === on) }))),
+      p('small', players[me] ? 'The narrator is automatic. This device deals, so it holds everyone\u2019s cards out of sight.' : 'You\u2019ll read the lines, see every card and keep order.')),
     isHost() ? [
       h('label', {}, 'Time to argue each day', h('select', { id: 'day', onchange: (e) => store.set('day', e.target.value) },
         [2, 3, 5, 8, 12].map((m) => h('option', { value: String(m), selected: m === Number(store.get('day') || 5) }, `${m} minutes`)))),
@@ -396,13 +493,13 @@ async function share() {
 }
 
 // name cards; pick(id) makes them tappable
-function seats({ note = () => null, pick, can = () => true, chosen = [] } = {}) {
+function seats({ note = () => null, pick, can = () => true, chosen = [], only = () => true } = {}) {
   return h('div', { class: 'seats' }, pub.players.map(({ id, name, dead }) => {
     const on = chosen.includes(id);
     const body = [h('b', {}, name + (id === me ? ' (you)' : '')),
-      h('small', {}, [note(id), dead && { night: 'Murdered', vote: 'Executed', left: 'Left town' }[dead], !dead && presence[id] === false && 'Offline'].filter(Boolean).join('. ') || null)];
+      h('small', {}, [isBot(id) && 'Bot', note(id), dead && { night: 'Murdered', vote: 'Executed', left: 'Left town' }[dead], !dead && presence[id] === false && 'Offline'].filter(Boolean).join('. ') || null)];
     const cls = `seat${dead ? ' dead' : ''}${on ? ' chosen' : ''}`;
-    return pick && !dead
+    return pick && !dead && only(id)
       ? h('button', { type: 'button', class: cls, disabled: !can(id), 'aria-pressed': String(on), 'data-f': 's' + id, onclick: () => pick(id) }, body)
       : h('div', { class: cls }, body);
   }));
@@ -428,7 +525,9 @@ function flip(on) {
   const c = $('card');
   peek = on && !!c;
   if (!c) return;
-  const red = priv.role === 'angel' || (priv.role === 'town' && Number(priv.card) % 2 === 1);
+  on = on && !!priv;                          // the game may have ended under the finger
+  peek = on;
+  const red = on && (priv.role === 'angel' || (priv.role === 'town' && Number(priv.card) % 2 === 1));
   c.classList.toggle('up', on); c.classList.toggle('red', on && red);
   c.setAttribute('aria-label', on ? `Your card: ${ROLE[priv.role]}` : 'Hold to look at your card');
   c.replaceChildren(...(on ? [h('span', { class: 'rank' }, priv.card), h('span', { class: 'role' }, ROLE[priv.role])] : [h('span', { class: 'back' }, 'Hold to look')]));
@@ -445,18 +544,18 @@ function secrets() {
 const hand = () => h('div', { class: 'hand rule' }, handCard(), h('p', { id: 'secret', 'aria-live': 'polite' }, PROMPT));
 
 function playing() {
-  if (!priv || !pub.players.some((x) => x.id === me)) return [heading(), p('say', pub.say), p('', 'You\u2019ll be dealt in next game.'), btn('Leave the table', leave)];
+  if (!priv && pub.players.some((x) => x.id === me)) return [heading(), p('say', 'Your card is on its way\u2026')];
+  if (!pub.players.some((x) => x.id === me)) return [heading(), p('say', pub.say), p('', 'You\u2019ll be dealt in next game.'), btn('Leave the table', leave)];
   const dead = pub.players.find((x) => x.id === me).dead;
-  const out = btn('Leave the table', leave);
+  const out = btn(isHost() ? 'Close the table' : 'Leave the table', leave);
   if (pub.phase === 'over') return [...ending(), out];
   if (dead) return [heading(), p('say', pub.say), p('', 'You\u2019re dead. Keep your mouth shut and enjoy the show: you can see every card now.'),
-    seats({ note: (id) => [priv.roles && ROLE[priv.roles[id]], voteNote(id)].filter(Boolean).join('. ') }), logbook(), out];
+    chat(), seats({ note: (id) => [priv.roles && ROLE[priv.roles[id]], voteNote(id)].filter(Boolean).join('. ') }), logbook(), out];
   const mine = myChoice();
-  return [heading(), p('say', pub.say), ...action(mine), pub.phase !== 'night' && pub.phase !== 'deal' && hand(), pub.phase !== 'night' && logbook(), out];
+  return [heading(), p('say', pub.say), chat(), ...action(mine), pub.phase !== 'night' && pub.phase !== 'deal' && hand(), pub.phase !== 'night' && logbook(), out];
 }
 
 function action(mine) {
-  const has = (pub.in || []).includes(me);
   switch (pub.phase) {
     case 'deal': return [handCard(true), h('p', { id: 'secret', class: 'lede', 'aria-live': 'polite' }, PROMPT),
       btn(mine ? 'Waiting for the others' : 'I\u2019ve seen my card', () => send('ready'), 'main', { disabled: !!mine }), p('small', `${pub.mafia} mafia at this table. ${pub.in.length} of ${pub.players.length} ready.`)];
@@ -470,21 +569,23 @@ function action(mine) {
             note: (id) => (priv.partners.includes(id) ? 'Mafia' : Object.keys(all).filter((x) => all[x] === id && x !== me).map((x) => `${nameOf(x)} wants this`).join('. ')) })];
       }
       if (mine) {
-        const seen = priv.notes && priv.notes.find((n) => n.night === pub.night);
+        const seen = priv.notes && priv.notes.filter((n) => n.night === pub.night).pop();
         return [p('say', priv.role === 'angel' ? `You\u2019re watching over ${nameOf(mine)} tonight.` : seen ? `${nameOf(seen.id)} is ${A_ROLE[seen.role]}.` : 'Checking\u2026'), p('lede', 'Go back to sleep.')];
       }
       return [priv.role === 'angel' && priv.lastSaved && p('', `You saved ${nameOf(priv.lastSaved)} last night, so not them again.`),
         seats({ pick: send, can: (id) => (priv.role === 'angel' ? id !== priv.lastSaved : id !== me) })];
     }
     case 'day': {
-      const on = sent.k === pub.step ? sent.v === 'ready' : has;
-      const alive = pub.players.filter((x) => !x.dead).length;
-      return [seats({ note: (id) => pub.in.includes(id) && 'Ready for names' }),
+      const on = mine === 'ready';
+      const alive = pub.players.filter((x) => !x.dead && !isBot(x.id)).length;
+      return [seats({ only: isBot, chosen: asking ? [asking.bot] : [], pick: (id) => { asking = asking && asking.bot === id ? null : { bot: id }; render(); if ($('ask')) $('ask').scrollIntoView({ block: 'nearest' }); },
+        note: (id) => (isBot(id) ? !pub.players.find((x) => x.id === id).dead && 'Tap to question' : pub.in.includes(id) && 'Ready for names') }),
+        asking && questions(),
         btn(on ? 'Keep arguing' : 'I\u2019m ready to name names', () => send(on ? 'wait' : 'ready'), on ? '' : 'main'),
         p('small', `${pub.in.length} of ${alive} ready. A majority ends the argument early.`)];
     }
     case 'nominate':
-      if (mine) return [p('lede', `Your ballot: ${mine.split(',').map(nameOf).join(' and ')}. Only the narrator sees it.`), seats({ note: (id) => pub.in.includes(id) && 'Ballot in' })];
+      if (mine) return [p('lede', `Your ballot: ${mine.split(',').map(nameOf).join(' and ')}. ${pub.auto ? 'Nobody else sees it.' : 'Only the narrator sees it.'}`), seats({ note: (id) => pub.in.includes(id) && 'Ballot in' })];
       return [p('', 'Pick two people.'),
         seats({ chosen: ballot, note: (id) => pub.in.includes(id) && 'Ballot in', pick: (id) => { ballot = ballot.includes(id) ? ballot.filter((x) => x !== id) : [...ballot, id].slice(-2); render(); } }),
         btn('Hand in your ballot', () => send(ballot.join(',')), 'main', { disabled: ballot.length !== 2 })];
@@ -499,6 +600,23 @@ function action(mine) {
   }
   return [];
 }
+function questions() {
+  const { bot, q } = asking;
+  const alive = pub.players.filter((x) => !x.dead && x.id !== bot);
+  return h('div', { class: 'narrator', id: 'ask' },
+    h('h2', {}, q ? `${QUESTIONS[q].menu}` : `Ask ${nameOf(bot)}`),
+    h('div', { class: 'row' }, q
+      ? alive.map((x) => btn(x.name, () => ask(bot, q, x.id), 'slim', { 'data-f': 'a' + x.id }))
+      : Object.entries(QUESTIONS).map(([k, x]) => btn(x.menu || x.text, () => { if (x.about) { asking = { bot, q: k }; render(); } else ask(bot, k); }, 'slim', { 'data-f': 'q' + k }))),
+    p('small', 'Everyone sees the question and the answer. You get 6 a day.'));
+}
+const chat = () => pub.talk && pub.talk.length > 0 && h('ul', { class: 'talk', id: 'talk', 'aria-live': 'polite', tabindex: '0', 'aria-label': 'Table talk' },
+  pub.talk.map((t) => h('li', { class: t.from === 'narrator' ? 'aside' : null }, t.from !== 'narrator' && h('b', {}, nameOf(t.from), t.to ? ` to ${nameOf(t.to)}` : '', ' '), t.text)));
+const hostTools = () => h('details', { class: 'rule', id: 'tools' }, h('summary', {}, 'Run the table'), h('div', { class: 'stack' },
+  h('div', { class: 'row' },
+    btn(engine.g.paused ? 'Resume' : 'Pause', narrate((e, t) => e.pause(!e.g.paused, t)), 'slim', { 'data-f': 'pause' }),
+    btn('Add 15 seconds', narrate((e) => e.addTime(15000)), 'slim', { 'data-f': 'more' })),
+  h('ul', { class: 'list' }, engine.alive().filter((id) => id !== me).map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))));
 function onTrial(pick, mine) {
   return h('div', { class: 'seats' }, pub.trial.map((id) => {
     const body = [h('b', {}, nameOf(id)), h('small', {}, voteNote(id) || (pub.phase === 'defence' ? (pub.trial[pub.speaker] === id ? 'Speaking' : 'On trial') : 'No votes'))];
@@ -531,6 +649,7 @@ function table() {
   const sawLast = g.notes[g.notes.length - 1];
   return [heading(),
     h('div', { class: 'stack' }, p('small', 'Read this out'), p('say', g.say)),
+    chat(),
     h('div', { class: 'narrator' },
       acting && p('', `Awake: ${acting}`),
       g.phase === 'night' && g.role === 'sheriff' && sawLast && sawLast.night === g.night && p('', `${nameOf(sawLast.id)} is ${A_ROLE[sawLast.role]}. Their screen shows it.`),

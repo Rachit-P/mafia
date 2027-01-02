@@ -19,7 +19,7 @@ function game(n, seed = 1) {
     until(() => e.g.phase !== 'night');
   };
   const trial = (a, b, votesFor) => {
-    e.next(clock.now); assert.equal(e.g.phase, 'nominate');
+    run(1000); e.next(clock.now); assert.equal(e.g.phase, 'nominate');
     for (const id of e.alive()) put(id, `${a},${b}`);
     until(() => e.g.phase === 'vote');
     for (const id of e.actors()) put(id, votesFor);
@@ -42,7 +42,7 @@ test('a kill lands, a save makes a quiet night', () => {
   const [v1, v2] = t.of('town');
   t.night({ kill: v1, save: v2 });
   assert.equal(t.g.dead[v1], 'night'); assert.equal(t.g.phase, 'day');
-  t.e.next(t.clock.now); t.until(() => t.g.phase === 'night');
+  t.run(1000); t.e.next(t.clock.now); t.until(() => t.g.phase === 'night');
   t.night({ kill: v2, save: t.of('angel')[0] });
   assert.ok(t.g.dead[v2]);
   const t2 = game(12); const v = t2.of('town')[0];
@@ -54,7 +54,7 @@ test('the angel can save themself but nobody twice in a row', () => {
   const t = game(12); const angel = t.of('angel')[0]; const [a, b] = t.of('town');
   t.night({ kill: a, save: angel });
   assert.equal(t.g.lastSaved, angel);
-  t.e.next(t.clock.now); t.until(() => t.g.phase === 'night' && t.g.role === 'angel');
+  t.run(1000); t.e.next(t.clock.now); t.until(() => t.g.phase === 'night' && t.g.role === 'angel');
   assert.equal(t.put(angel, angel), false); assert.equal(t.put(angel, b), true);
 });
 
@@ -75,7 +75,7 @@ test('the sheriff learns the exact role, privately', () => {
 
 test('a dead sheriff is still called for at least as long as a live minimum', () => {
   const t = game(12); const s = t.of('sheriff')[0];
-  t.night({ kill: s }); t.e.next(t.clock.now);
+  t.night({ kill: s }); t.run(1000); t.e.next(t.clock.now);
   t.until(() => t.g.phase === 'night' && t.g.role === 'sheriff');
   const from = t.clock.now; t.until(() => t.g.phase !== 'night');
   assert.ok(t.clock.now - from >= 7000 && t.clock.now - from <= 15500);
@@ -92,7 +92,7 @@ test('trial: accused do not vote, majority executes, role is not announced', () 
 
 test('ballots stay secret; only who has handed one in is public', () => {
   const t = game(12); const [a, b, c] = t.of('town');
-  t.night({ kill: a }); t.e.next(t.clock.now); t.put(c, `${b},${c}`);
+  t.night({ kill: a }); t.run(1000); t.e.next(t.clock.now); t.put(c, `${b},${c}`);
   assert.deepEqual(t.e.publicView().in, [c]); assert.equal(t.e.publicView().votes, undefined);
   assert.equal(t.put(b, `${b},${b}`), false); assert.equal(t.put(b, `${a},${b}`), false);
 });
@@ -160,6 +160,7 @@ test('300 random games of every size all finish with a correct winner', () => {
     const bad = t.of('mafia').length, good = t.e.alive().length - bad;
     assert.equal(t.g.winner, bad === 0 ? 'town' : 'mafia'); if (bad) assert.ok(bad >= good);
     wins[t.g.winner]++;
+    assert.doesNotMatch(JSON.stringify(t.g.log) + t.g.say, /\{\w\}/);
     Engine.prototype.publicView.call(new Engine(JSON.parse(JSON.stringify(t.g)))); // survives a save
   }
   assert.ok(wins.mafia > 20 && wins.town > 5, JSON.stringify(wins));

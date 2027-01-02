@@ -88,7 +88,7 @@
           ".read": "((auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid) || (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())) && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
           "$uid": {
             ".read": "auth != null && $uid === auth.uid",
-            ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && (!newData.exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists())) || (auth != null && $uid === auth.uid && !newData.exists())",
+            ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && (!newData.exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists() || $uid === auth.uid || $uid.matches(/^bot-[0-9]{1,2}$/))) || (auth != null && $uid === auth.uid && !newData.exists())",
             ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
           }
         },

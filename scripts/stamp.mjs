@@ -11,5 +11,7 @@ const edit = (file, re, to) => {
   writeFileSync(p, after);
 };
 edit('index.html', /(href|src)="(app\.js|styles\.css|manifest\.json)"/g, `$1="$2?v=${v}"`);
-edit('app.js', /'(\.\/)?(vendor\/firebase\.bundle|firebase-config|engine|ticker)\.js'/g, `'$1$2.js?v=${v}'`);
+edit('app.js', /'(\.\/)?(vendor\/firebase\.bundle|firebase-config|engine|bots|lines|ticker)\.js'/g, `'$1$2.js?v=${v}'`);
+edit('engine.js', /'\.\/lines\.js'/g, `'./lines.js?v=${v}'`);
+edit('bots.js', /'\.\/lines\.js'/g, `'./lines.js?v=${v}'`);
 console.log(`stamped assets with v=${v}`);

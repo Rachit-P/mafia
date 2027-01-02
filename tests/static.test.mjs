@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 const file = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-const own = ['app.js', 'engine.js', 'ticker.js', 'firebase-config.js', 'index.html'].map((f) => 'public/' + f);
+const own = ['app.js', 'engine.js', 'bots.js', 'lines.js', 'ticker.js', 'firebase-config.js', 'index.html'].map((f) => 'public/' + f);
 
 test('no HTML injection or eval in our code', () => {
   for (const f of own) assert.doesNotMatch(file(f), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function/, f);

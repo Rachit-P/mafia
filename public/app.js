@@ -64,7 +64,7 @@ let engine = null, retryAt = 0, lastPublish = 0, lastRev = -1, lastPriv = {}, in
 // What the database connection is doing. Everything that needs it asks these, rather than hoping.
 let online = false;
 let lost = false;                          // offline for long enough to tell people
-let lostTimer;
+let lostTimer, met = false;                // met: connected at least once since the page opened
 let sending = 0, unsent = 0;               // the host's updates not yet confirmed, and since when
 // The referee holds the game while nobody can hear it. Phones can take a minute to admit the signal has gone,
 // so an update that isn't confirmed within five seconds counts too.
@@ -97,7 +97,8 @@ function start() {
   onValue(ref(db, '.info/connected'), (s) => {
     online = s.val() === true;
     clearTimeout(lostTimer);
-    if (online) { lost = false; clockKnown(); } else lostTimer = setTimeout(() => { lost = true; render(); }, 1500);
+    if (online) { lost = false; met = true; clockKnown(); }
+    else lostTimer = setTimeout(() => { lost = true; render(); }, met ? 1500 : 8000);   // the first time waits for reCAPTCHA too
     render();
   });
   onAuthStateChanged(auth, (u) => { if (u && u.uid !== me) { me = u.uid; boot(); } });
@@ -106,6 +107,18 @@ function start() {
 
 const linkCode = () => { const c = (new URLSearchParams(location.search).get('room') || '').toUpperCase(); return /^[A-HJKMNP-Z]{5}$/.test(c) ? c : ''; };
 const denied = (e) => /permission/i.test(String(e && (e.code || e.message)));
+// A refusal can mean "not your table", or that Firebase turned this whole browser away (App Check).
+// Anyone signed in may read this one setting, so being refused it too means it isn't about the table.
+const BARRED = 'Google\u2019s security check didn\u2019t pass in this browser. Turn off any ad blocker or VPN, then reload.';
+async function barred(e) {
+  if (!denied(e)) return false;
+  try { await get(ref(db, 'config/creationLocked')); return false; } catch (x) { return denied(x); }
+}
+function turnedAway() {                      // the seat stays remembered, so a reload can return to it
+  cleanup();
+  code = null; meta = null; screen = 'msg'; message = `${BARRED} Your place is kept.`;
+  render();
+}
 async function boot() {
   const c = linkCode() || store.get('room');
   while (c) {                                // no answer isn't a "no": only a real answer sends anyone to the front page
@@ -118,6 +131,7 @@ async function boot() {
       break;
     } catch (e) {
       console.error(e);
+      if (await barred(e)) return turnedAway();
       if (denied(e)) break;
       await new Promise((r) => setTimeout(r, 2000));
     }
@@ -139,7 +153,12 @@ function myName() {
   return n;
 }
 // One of these at a time: two quick taps must not open two tables or join while opening.
-const once = (f) => async () => { if (busy) return toast('Still working on that\u2026'); busy = true; try { await f(); } finally { busy = false; } };
+const once = (f) => async () => {
+  if (busy) return toast('Still working on that\u2026');
+  busy = true;
+  const slow = setTimeout(() => toast('This is taking a while. Check your signal and turn off any ad blocker.'), 8000);
+  try { await f(); } finally { busy = false; clearTimeout(slow); }
+};
 const makePin = () => String(Math.floor(secure() * 1e6)).padStart(6, '0');
 const createRoom = once(async () => {
   const name = myName(); if (!name || !(await reachable())) return;
@@ -157,7 +176,7 @@ const createRoom = once(async () => {
       await set(ref(db, `rooms/${c}/players/${me}`), name).catch(console.error);
       return enter(c, { host: me, name, createdAt: now() });
     }
-  } catch (e) { console.error(e); toast('Couldn\u2019t open a table. Wait half a minute and try again.'); }
+  } catch (e) { console.error(e); toast(await barred(e) ? BARRED : 'Couldn\u2019t open a table. Wait half a minute and try again.'); }
 });
 const joinRoom = once(async () => {
   const name = myName(), c = $('code').value.trim().toUpperCase();
@@ -176,13 +195,16 @@ const joinRoom = once(async () => {
       }
     }
     wait(c, m);
-  } catch (e) { fail(e); }
+  } catch (e) { if (await barred(e)) toast(BARRED); else fail(e); }
 });
 function wait(c, m) {
   cleanup();
   const v = visit;
   code = c; meta = m; screen = 'wait'; store.set('room', c); render();
-  const closed = () => { if (visit === v) leaveTo('This table has closed.'); };
+  const closed = async (e) => {
+    const away = await barred(e);
+    if (visit === v) away ? turnedAway() : leaveTo('This table has closed.');
+  };
   unsubs.push(onValue(at(`requests/${me}`), async (s) => {
     if (s.exists()) return;
     // A dropped connection here is not an answer, so ask again until there is one.
@@ -214,6 +236,9 @@ function enter(c, m) {
       } catch (e) { console.error(e); }
       if (visit !== v) return;
     }
+    const away = await barred(refused);
+    if (visit !== v) return;
+    if (away) return turnedAway();
     leaveTo(tooOld() ? DAY_OLD : isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.');
   };
   const on = (path, cb) => unsubs.push(onValue(at(path), (s) => { cb(s.val()); render(); }, gone));

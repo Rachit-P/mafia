@@ -122,3 +122,19 @@ export const BOT = {
 export const BOT_NAMES = ['Biscotti', 'Domino', 'Pockets', 'Velvet', 'Two Times', 'Marmalade', 'Ledger', 'Nickels', 'Olive', 'Fedora', 'Whisper', 'Cannoli', 'Lucky', 'Gravy', 'Specs', 'Pepper', 'Halfpint'];
 export const fill = (text, names) => text.replace(/\{(\w)\}/g, (_, k) => names[k] || 'somebody');
 export const isBot = (id) => id.startsWith('bot-');
+
+// Names arrive from other people's browsers. The host tidies them before seating anyone: no invisible
+// characters, no odd spaces, no look-alike full-width letters.
+export function cleanName(raw) {
+  const n = String(raw).normalize('NFKC').replace(/(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/gu, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 20).replace(/[\ud800-\udbff]$/, '').trim();
+  return n.replace(/[\u200c\u200d]/g, '') ? n : 'Guest';
+}
+// Two names with the same key look the same on screen.
+export const nameKey = (n) => cleanName(n).replace(/[\u200c\u200d\ufe00-\ufe0f]/g, '').toLowerCase();
+export function freeName(raw, others) {
+  const taken = new Set(others.map(nameKey)), base = cleanName(raw);
+  let name = base;
+  for (let i = 2; taken.has(nameKey(name)); i++) name = cleanName(`${base.slice(0, 17).replace(/[\ud800-\udbff]$/, '')} ${i}`);
+  return name;
+}

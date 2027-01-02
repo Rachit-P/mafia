@@ -64,7 +64,7 @@ export class Engine {
   any(a) { return a[this.int(a.length)]; }
   shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = this.int(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
   alive(role) { return this.g.order.filter((id) => !this.g.dead[id] && (!role || this.g.roles[id] === role)); }
-  isAlive(id) { return this.g.roles[id] !== undefined && !this.g.dead[id]; }
+  isAlive(id) { return Object.hasOwn(this.g.roles, id) && !this.g.dead[id]; }
   name(id) { return this.g.names[id]; }
   humans() { return this.alive().filter((id) => !isBot(id)); }
   // A narrator line with names filled in. Each pool is used up before anything repeats.

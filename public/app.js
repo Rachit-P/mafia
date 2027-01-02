@@ -10,7 +10,7 @@ import {
 import { firebaseConfig, recaptchaSiteKey } from './firebase-config.js';
 import { Engine, MIN_PLAYERS, MAX_PLAYERS, mafiaCount } from './engine.js';
 import { runBots } from './bots.js';
-import { QUESTIONS, BOT_NAMES, fill, isBot } from './lines.js';
+import { QUESTIONS, BOT_NAMES, isBot, cleanName, freeName, nameKey } from './lines.js';
 
 const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
@@ -59,7 +59,7 @@ let message = '';
 let pin = '';                             // narrator only
 let meta = null, players = {}, presence = {}, requests = {}, pub = null, priv = null;
 let sent = {}, ballot = [], asking = null, peek = false;  // my latest choice, half-filled ballot, card held up
-let engine = null, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
+let engine = null, lastPublish = 0, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
 let clockKnown;
 const clockReady = new Promise((r) => { clockKnown = r; });
 const now = () => Math.floor(Date.now() + offset);
@@ -271,15 +271,15 @@ async function host(v) {
 function takeInputs() {
   if (!engine) return;
   for (const [id, cell] of Object.entries(inputs)) engine.input(id, cell, now());
-  publish();
+  if (Date.now() - lastPublish >= 300) publish();   // the ticker sends the rest, so spamming taps can't flood the table
 }
 function publish() {
   if (!engine || engine.g.rev === lastRev) return;
-  lastRev = engine.g.rev;
+  lastRev = engine.g.rev; lastPublish = Date.now();
   const u = { public: JSON.stringify(engine.publicView()), engine: JSON.stringify(engine.g) };
   if (engine.g.order.includes(me)) { priv = parse(JSON.stringify(engine.privateView(me))); settle(); }
   for (const id of engine.g.order) {
-    if (isBot(id) || id === me) continue;
+    if (isBot(id) || id === me || !players[id]) continue;
     const s = JSON.stringify(engine.privateView(id));
     if (lastPriv[id] !== s) { lastPriv[id] = s; u[`private/${id}`] = s; }
   }
@@ -316,15 +316,14 @@ function admit(id) {
   // A person takes a bot's seat when the table is full.
   const spare = Object.keys(players).length >= MAX_PLAYERS ? Object.keys(players).filter(isBot).pop() : null;
   if (!spare && Object.keys(players).length >= MAX_PLAYERS) return toast(`The table is full at ${MAX_PLAYERS}.`);
-  const taken = new Set([...Object.values(players), meta.name].map((n) => n.toLowerCase()));
-  let name = requests[id];
-  for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${requests[id].slice(0, 17)} ${i}`;
+  if (!requests[id]) return;                  // they cancelled just before the tap
+  const name = freeName(requests[id], [...Object.values(players), meta.name]);
   update(ref(db, `rooms/${code}`), { [`players/${id}`]: name, [`requests/${id}`]: null, ...(spare ? { [`players/${spare}`]: null } : {}) }).catch(fail);
 }
 function addBots(total) {
   const ids = Object.keys(players), u = {};
-  const taken = new Set([...Object.values(players), meta.name].map((n) => n.toLowerCase()));
-  const names = BOT_NAMES.filter((n) => !taken.has(n.toLowerCase())).sort(() => secure() - 0.5);
+  const taken = new Set([...Object.values(players), meta.name].map(nameKey));
+  const names = BOT_NAMES.filter((n) => !taken.has(nameKey(n))).sort(() => secure() - 0.5);
   for (let i = 1; ids.length < Math.min(total, MAX_PLAYERS) && names.length; i++) {
     if (ids.includes(`bot-${i}`)) continue;
     ids.push(`bot-${i}`); u[`players/bot-${i}`] = names.pop();
@@ -481,7 +480,7 @@ function lobby() {
 const askers = () => {
   const ids = Object.keys(requests);
   return ids.length > 0 && h('div', { class: 'stack rule' }, h('h2', {}, 'At the door'),
-    h('ul', { class: 'list' }, ids.map((id) => h('li', {}, h('span', { class: 'who' }, requests[id]),
+    h('ul', { class: 'list' }, ids.map((id) => h('li', {}, h('span', { class: 'who' }, cleanName(requests[id])),
       btn('Let in', () => admit(id), 'slim main'), btn('Turn away', () => turnAway(id), 'slim')))));
 };
 async function share() {

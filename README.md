@@ -38,7 +38,7 @@ Each limit is per anonymous sign-in, and a determined script can make many of th
 1. Create a project at https://console.firebase.google.com (the free Spark plan is enough). Use a new project, not Concur's: deploying these rules would replace that game's.
 2. Build > Authentication > Sign-in method: enable **Anonymous**. Settings > Authorized domains: add `<your-user>.github.io`.
 3. Build > Realtime Database: create one in **locked mode**.
-4. Project settings > Your apps > Web: copy the config values, including `databaseURL`, into `public/firebase-config.js`.
+4. Project settings > Your apps > Web: copy the config values, including `databaseURL`, into `public/firebase-config.js`. Opened from localhost, the game always uses the emulator, never this project.
 5. Realtime Database > Rules: paste in `database.rules.json` and publish (or run `firebase deploy --only database --project <project-id>`). Repeat this whenever that file changes.
 6. In this repository, Settings > Pages > Source: **GitHub Actions**. Every push to `main` then publishes the site.
 

@@ -74,10 +74,8 @@ function start() {
   // Never run inside someone else's page, where clicks could be hijacked.
   if (window.top !== window.self) { screen = 'msg'; message = 'Open Mafia in its own tab to play.'; return render(); }
   let config = firebaseConfig;
-  if (!config.apiKey) {
-    if (!IS_LOCAL) { screen = 'msg'; message = 'This copy of the game isn\u2019t connected to a database yet. Add the Firebase settings in firebase-config.js.'; return render(); }
-    config = { apiKey: 'demo', projectId: 'demo-mafia', databaseURL: 'https://demo-mafia-default-rtdb.firebaseio.com' };
-  }
+  if (IS_LOCAL) config = { apiKey: 'demo', projectId: 'demo-mafia', databaseURL: 'https://demo-mafia-default-rtdb.firebaseio.com' };   // the emulator, never the real game
+  if (!config.apiKey) { screen = 'msg'; message = 'This copy of the game isn\u2019t connected to a database yet. Add the Firebase settings in firebase-config.js.'; return render(); }
   const app = initializeApp(config);
   if (recaptchaSiteKey && !IS_LOCAL) initializeAppCheck(app, { provider: new ReCaptchaV3Provider(recaptchaSiteKey), isTokenAutoRefreshEnabled: true });
   const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });

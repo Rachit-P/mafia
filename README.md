@@ -25,7 +25,7 @@ The host's tab must stay open. If it reloads or sleeps, the game waits and then 
 Players can open **How to play** from the front page, the lobby, or the **?** at the top of the screen during a game; it jumps to the step the game is on. Send `<your link>#how-to-play` to people before game night. Its words are in `public/guide.js`.
 
 ## Security
-- **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people.
+- **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people at any time. A ban also changes the PIN, since a private window gives a banned person a new sign-in. Someone who leaves mid-game and comes back can watch, but sees no cards.
 - **Limits, enforced by the database:** one PIN guess per 5 seconds per person, one join request per second per room, one open room per person, one new room per 30 seconds.
 - **Names** can't contain invisible or text-reversing characters.
 - **The page** runs only its own scripts (strict content policy), loads no analytics, and refuses to run inside another site's frame.

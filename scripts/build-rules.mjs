@@ -54,7 +54,8 @@ const rules = {
     },
     pin: {
       '.read': host,
-      '.write': `auth != null && !${room}.exists() && newData.parent().child('meta/host').val() === auth.uid`,
+      // The host can change it later, to shut out somebody who has it. It can't be removed.
+      '.write': `(auth != null && !${room}.exists() && newData.parent().child('meta/host').val() === auth.uid) || (${host} && newData.exists())`,
       '.validate': 'newData.isString() && newData.val().matches(/^[0-9]{4}$/)',
     },
     // One new request per second per room, whoever sends it.

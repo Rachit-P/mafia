@@ -116,13 +116,14 @@ function myName() {
 }
 // One of these at a time: two quick taps must not open two tables or join while opening.
 const once = (f) => async () => { if (busy) return toast('Still working on that\u2026'); busy = true; try { await f(); } finally { busy = false; } };
+const makePin = () => String(Math.floor(secure() * 10000)).padStart(4, '0');
 const createRoom = once(async () => {
   const name = myName(); if (!name) return;
   try {
     if ((await get(ref(db, 'config/creationLocked'))).val() === true) return toast('New tables are switched off right now.');
     const old = (await get(ref(db, `hostOf/${me}`))).val();
     if (old) await remove(ref(db, `rooms/${old}`)).catch(() => {});
-    const newPin = String(Math.floor(secure() * 10000)).padStart(4, '0');
+    const newPin = makePin();
     for (let i = 0; ; i++) {
       const c = Array.from({ length: 5 }, () => LETTERS[Math.floor(secure() * LETTERS.length)]).join('');
       try {
@@ -345,7 +346,17 @@ function play(on) {
 const turnAway = (id) => remove(at(`requests/${id}`)).catch(fail);
 function kick(id, ban) {
   if (!(isBot(id) && !engine) && !confirm(`${ban ? 'Ban' : 'Remove'} ${nameOf(id)}${ban ? ' from this table' : ''}?`)) return;
-  update(ref(db, `rooms/${code}`), { [`players/${id}`]: null, ...(ban ? { [`banned/${id}`]: true } : {}) }).catch(fail);
+  const u = { [`players/${id}`]: null };
+  // A ban only covers one sign-in, and a private window gets a new one. So the PIN they know stops working too.
+  if (ban) Object.assign(u, { [`banned/${id}`]: true, pin: differentPin() });
+  update(ref(db, `rooms/${code}`), u).then(() => ban && toast(`Banned. The new PIN is ${u.pin}.`)).catch(fail);
+}
+function differentPin() { let n; do n = makePin(); while (n === pin); return n; }
+function clearDoor() {
+  if (!confirm('Turn everyone at the door away and change the PIN?')) return;
+  const u = { pin: differentPin() };
+  for (const id of Object.keys(requests)) u[`requests/${id}`] = null;
+  update(ref(db, `rooms/${code}`), u).then(() => toast(`The new PIN is ${u.pin}.`)).catch(fail);
 }
 let lock;
 async function wake() { try { lock = await navigator.wakeLock.request('screen'); } catch { lock = null; } }
@@ -487,8 +498,11 @@ function lobby() {
 const askers = () => {
   const ids = Object.keys(requests);
   return ids.length > 0 && h('div', { class: 'stack rule' }, h('h2', {}, 'At the door'),
-    h('ul', { class: 'list' }, ids.map((id) => h('li', {}, h('span', { class: 'who' }, cleanName(requests[id])),
-      btn('Let in', () => admit(id), 'slim main'), btn('Turn away', () => turnAway(id), 'slim')))));
+    // Only a few at a time, so a crowd can't bury the game.
+    h('ul', { class: 'list' }, ids.slice(0, 4).map((id) => h('li', {}, h('span', { class: 'who' }, cleanName(requests[id])),
+      btn('Let in', () => admit(id), 'slim main'), btn('Turn away', () => turnAway(id), 'slim')))),
+    ids.length > 4 && p('small', `And ${ids.length - 4} more.`),
+    btn('Turn all away and change the PIN', clearDoor, 'slim'));
 };
 async function share() {
   const url = `${location.origin}${location.pathname}?room=${code}`;
@@ -557,6 +571,7 @@ function playing() {
   const dead = pub.players.find((x) => x.id === me).dead;
   const out = btn(isHost() ? 'Close the table' : 'Leave the table', leave);
   if (pub.phase === 'over') return [...ending(), out];
+  if (dead === 'left') return [heading(), p('say', pub.say), p('', 'You left this game. You can watch, and you\u2019ll be dealt in next time.'), chat(), seats({ note: voteNote }), logbook(), out];
   if (dead) return [heading(), p('say', pub.say), p('', 'You\u2019re dead. Keep your mouth shut and enjoy the show: you can see every card now.'),
     chat(), seats({ note: (id) => [priv.roles && ROLE[priv.roles[id]], voteNote(id)].filter(Boolean).join('. ') }), logbook(), out];
   const mine = myChoice();
@@ -620,11 +635,14 @@ function questions() {
 }
 const chat = () => pub.talk && pub.talk.length > 0 && h('ul', { class: 'talk', id: 'talk', 'aria-live': 'polite', tabindex: '0', 'aria-label': 'Table talk' },
   pub.talk.map((t) => h('li', { class: t.from === 'narrator' ? 'aside' : null }, t.from !== 'narrator' && h('b', {}, nameOf(t.from), t.to ? ` to ${nameOf(t.to)}` : '', ' '), t.text)));
+// Everyone in the room: living, dead or only watching.
+const people = () => [h('ul', { class: 'list' }, Object.keys(players).filter((id) => id !== me).map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)),
+  btn('Remove', () => kick(id), 'slim'), !isBot(id) && btn('Ban', () => kick(id, true), 'slim')))), p('small', `Table ${code}, PIN ${pin}`)];
 const hostTools = () => h('details', { class: 'rule', id: 'tools' }, h('summary', {}, 'Run the table'), h('div', { class: 'stack' },
   h('div', { class: 'row' },
     btn(engine.g.paused ? 'Resume' : 'Pause', narrate((e, t) => e.pause(!e.g.paused, t)), 'slim', { 'data-f': 'pause' }),
     btn('Add 15 seconds', narrate((e) => e.addTime(15000)), 'slim', { 'data-f': 'more' })),
-  h('ul', { class: 'list' }, engine.alive().filter((id) => id !== me).map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))));
+  people()));
 function onTrial(pick, mine) {
   return h('div', { class: 'seats' }, pub.trial.map((id) => {
     const body = [h('b', {}, nameOf(id)), h('small', {}, voteNote(id) || (pub.phase === 'defence' ? (pub.trial[pub.speaker] === id ? 'Speaking' : 'On trial') : 'No votes'))];
@@ -670,7 +688,7 @@ function table() {
     askers(),
     logbook(),
     h('details', { class: 'rule', id: 'manage' }, h('summary', {}, 'Someone had to leave?'),
-      h('ul', { class: 'list' }, engine.alive().map((id) => h('li', {}, h('span', { class: 'who' }, nameOf(id)), btn('Remove', () => kick(id), 'slim'))))),
+      people()),
     btn('Close the table', leave)];
 }
 

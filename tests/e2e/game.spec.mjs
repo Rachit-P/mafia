@@ -246,6 +246,19 @@ test('the screen follows the host: pauses, double taps and a voided ballot', asy
   await expect(ann.getByText('Your ballot:')).toBeVisible();
   await ben.getByRole('button', { name: 'Leave the table' }).click();
   await expect(ann.getByText('Pick two people')).toBeVisible();
+
+  // Ben comes back, and gets to watch without seeing any cards
+  await ben.getByLabel('Table code').fill(code); await ben.getByLabel('PIN').fill(pin);
+  await ben.getByRole('button', { name: 'Join the table' }).click();
+  await nan.getByRole('button', { name: 'Let in' }).click();
+  await expect(ben.getByText('You left this game')).toBeVisible();
+  await expect(ben.locator('#app')).not.toContainText(/Sheriff|Angel|Townsperson/);
+
+  // the host can ban somebody who is only watching, and the PIN they knew stops working
+  await nan.getByText('Someone had to leave?').click();
+  await nan.locator('#manage li').filter({ hasText: 'Cat' }).getByRole('button', { name: 'Ban' }).click();
+  await expect(cat.getByText('no longer at this table')).toBeVisible();
+  await expect(nan.locator('#manage')).not.toContainText(`PIN ${pin}`);
   expect(problems).toEqual([]);
 });
 

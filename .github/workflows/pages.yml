@@ -49,6 +49,9 @@ jobs:
             if [ "$LAST" = "Website -> offline" ]; then MODE=offline; else MODE=online; fi
           fi
           echo "Publishing: $MODE"
+          echo "MODE=$MODE" >> "$GITHUB_ENV"
+      - name: Prepare the files   # apart from the step above, so our script never holds the token
+        run: |
           if [ "$MODE" = "offline" ]; then
             echo "SITE_DIR=offline-page" >> "$GITHUB_ENV"
           else

@@ -99,3 +99,11 @@ test('reloading, paused or not, gives back exactly the time the host was away', 
     assert.equal(e.g.deadline - now, left, `paused ${paused}`);
   }
 });
+test('leaving and coming back does not show you everyone\'s cards', () => {
+  const t = game(8); t.toDay();
+  const [gone, killed] = t.e.alive('town');
+  t.e.remove(gone, t.c.now);
+  const v = t.e.privateView(gone);
+  assert.equal(v.roles, undefined); assert.equal(v.cards, undefined); assert.equal(v.nights, undefined);
+  t.g.dead[killed] = 'vote'; assert.ok(t.e.privateView(killed).roles);            // the properly dead still watch
+});

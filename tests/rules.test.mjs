@@ -106,3 +106,16 @@ test('only the host can seat bots and themself, and a bot id cannot be a person'
   await no(put('ann', `${R}/players/bot-2`, 'Domino')); await no(put('nan', `${R}/players/bot-x`, 'Domino')); await no(put('nan', `${R}/players/yan`, 'Yan'));
   await no(put('ann', `${R}/input/bot-1`, { k: 1, v: 'ready' }));
 });
+test('the offline and online switches really lock and reopen the database', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const host = process.env.FIREBASE_DATABASE_EMULATOR_HOST || '127.0.0.1:9000', ns = 'power-test';
+  const run = (mode) => execFileSync('node', ['scripts/rtdb-power.mjs', mode], { cwd: new URL('..', import.meta.url), encoding: 'utf8', env: { ...process.env, FIREBASE_DATABASE_EMULATOR_HOST: host, EMULATOR_NS: ns } });
+  const status = async () => (await fetch(`http://${host}/config/creationLocked.json?ns=${ns}&auth=${token}`)).status;
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const token = `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ sub: 'zed', user_id: 'zed', aud: ns, iss: `https://securetoken.google.com/${ns}`, iat: 1, exp: 9e9 })}.`;
+  const has = (text, part) => { if (!text.includes(part)) throw new Error(text); };
+  has(run('online'), 'now online'); has(run('online'), 'already online'); const open = await status();
+  has(run('offline'), 'now offline'); has(run('offline'), 'already offline'); const shut = await status();
+  has(run('online'), 'now online'); const again = await status();
+  if (open !== 200 || shut !== 401 || again !== 200) throw new Error(JSON.stringify({ open, shut, again }));
+});

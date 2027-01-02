@@ -28,7 +28,7 @@ The host's tab must stay open. If it reloads or sleeps, the game waits and then 
 - **Names** can't contain invisible or text-reversing characters.
 - **The page** runs only its own scripts (strict content policy), loads no analytics, and refuses to run inside another site's frame.
 - **Stop new rooms:** in the Firebase console, Realtime Database > Data, add `config/creationLocked` = `true`. Delete it to allow them again.
-- **Emergency stop:** in the Rules tab, publish `{"rules": {".read": false, ".write": false}}`. Publish `database.rules.json` again to reopen.
+- **Emergency stop:** run **Game offline** from the Actions tab (below), or publish `database.offline.rules.json` in the Rules tab.
 
 Each limit is per anonymous sign-in, and a determined script can make many of those. App Check (below) is what blocks scripts, so turn it on. The host's browser holds every card, so pick a host you trust.
 
@@ -41,6 +41,17 @@ Each limit is per anonymous sign-in, and a determined script can make many of th
 6. In this repository, Settings > Pages > Source: **GitHub Actions**. Every push to `main` then publishes the site.
 
 7. **App Check** (recommended): create a reCAPTCHA v3 key at https://www.google.com/recaptcha/admin for `<your-user>.github.io`. Put its *secret* key only in Firebase > App Check > your web app, and its *site* key in `recaptchaSiteKey` in `public/firebase-config.js`. Once the live site works, press Enforce for Realtime Database and Authentication.
+
+## Run it from GitHub
+Two buttons in the **Actions** tab (pick one, then Run workflow on `main`):
+- **Game offline** locks the database so nobody can read or write, then replaces the site with an "offline" page. Running games stop. Rooms are kept, not deleted.
+- **Game online** publishes the repository's `database.rules.json` to the database, then puts the game back. Use it after a rules change too, instead of pasting them by hand.
+
+The site follows about a minute later. Until `public/firebase-config.js` is filled in, they switch only the website.
+
+One-time setup: in Google Cloud console > IAM & Admin > Service Accounts, for **this game's** project, create an account with only the **Firebase Realtime Database Admin** role, then Keys > Add key > JSON. In this repository, Settings > Secrets and variables > Actions, save the whole file as `FIREBASE_SERVICE_ACCOUNT`, then delete the download. Never commit it or paste it in a chat. Concur's key won't work here, and the buttons refuse it.
+
+Pushing to `main` always publishes the game page again, even while offline, but never touches the database. If the game should stay offline, run **Game offline** once more.
 
 ## Development
 Needs Node 22+, Java and the Firebase CLI.

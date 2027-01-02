@@ -43,7 +43,7 @@ Each limit is per anonymous sign-in, and a determined script can make many of th
 5. Realtime Database > Rules: paste in `database.rules.json` and publish (or run `firebase deploy --only database --project <project-id>`). Repeat this whenever that file changes.
 6. In this repository, Settings > Pages > Source: **GitHub Actions**. Every push to `main` then publishes the site.
 
-7. **App Check** (recommended): create a reCAPTCHA v3 key at https://www.google.com/recaptcha/admin for `<your-user>.github.io`. Put its *secret* key only in Firebase > App Check > your web app, and its *site* key in `recaptchaSiteKey` in `public/firebase-config.js`. Once the live site works, press Enforce for Realtime Database and Authentication.
+7. **App Check** (recommended): at https://console.cloud.google.com/security/recaptcha create a **Web** key for `<your-user>.github.io`, with the checkbox challenge off. Register your web app with that key in Firebase > App Check > Apps (**reCAPTCHA Enterprise**, token time to live **1 day**), and put the same key in `recaptchaSiteKey` in `public/firebase-config.js`. There is no secret key to handle. Once the live site works, press Enforce for **Realtime Database**.
 
 ## Run it from GitHub
 Two buttons in the **Actions** tab (pick one, then Run workflow on `main`):

@@ -3,7 +3,7 @@
 // either narrates, or plays and leaves the talking to the automatic narrator.
 // Database text is only ever rendered as text nodes.
 import {
-  initializeApp, initializeAppCheck, ReCaptchaV3Provider, initializeAuth, indexedDBLocalPersistence,
+  initializeApp, initializeAppCheck, ReCaptchaEnterpriseProvider, initializeAuth, indexedDBLocalPersistence,
   browserLocalPersistence, signInAnonymously, onAuthStateChanged, connectAuthEmulator,
   getDatabase, ref, get, set, update, remove, onValue, onDisconnect, serverTimestamp, connectDatabaseEmulator,
 } from './vendor/firebase.bundle.js';
@@ -85,7 +85,7 @@ function start() {
   if (IS_LOCAL) config = { apiKey: 'demo', projectId: 'demo-mafia', databaseURL: 'https://demo-mafia-default-rtdb.firebaseio.com' };   // the emulator, never the real game
   if (!config.apiKey) { screen = 'msg'; message = 'This copy of the game isn\u2019t connected to a database yet. Add the Firebase settings in firebase-config.js.'; return render(); }
   const app = initializeApp(config);
-  if (recaptchaSiteKey && !IS_LOCAL) initializeAppCheck(app, { provider: new ReCaptchaV3Provider(recaptchaSiteKey), isTokenAutoRefreshEnabled: true });
+  if (recaptchaSiteKey && !IS_LOCAL) initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey), isTokenAutoRefreshEnabled: true });
   const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });
   db = getDatabase(app);
   if (IS_LOCAL) {
@@ -127,7 +127,7 @@ async function boot() {
 // A tap that needs the database gets a few seconds' grace, then a straight answer.
 async function reachable() {
   for (let i = 0; i < 25; i++) { if (online) return true; await new Promise((r) => setTimeout(r, 200)); }
-  toast('No connection right now. Try again when you have signal.');
+  toast('No connection right now. Check your signal and turn off any ad blocker, then try again.');
   return false;
 }
 
@@ -492,7 +492,7 @@ function drawClock() {
   }
 }
 
-const connecting = () => [p('lede', lost ? 'Connecting\u2026 This is taking a while, so check your signal.' : 'Shuffling\u2026')];
+const connecting = () => [p('lede', lost ? 'Connecting\u2026 This is taking a while, so check your signal and turn off any ad blocker.' : 'Shuffling\u2026')];
 const home = () => [
   h('h1', {}, 'Mafia'),
   p('lede', 'A game of deception, and of figuring out who is deceiving you. Get everyone on a call, or around a table, with a browser each.'),

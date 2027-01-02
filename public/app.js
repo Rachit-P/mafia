@@ -52,12 +52,17 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 // ---------- state ----------
 let db, me, code = null, unsubs = [], offset = 0;
 let screen = 'home';                       // home | wait | room | msg
+let visit = 0;                             // goes up on every arrival or exit, so late replies to an old visit are dropped
+let busy = false;                          // opening or joining a table
+let shown = 0;                             // the step on screen, which can lag `pub` while a finger is down
 let message = '';
 let pin = '';                             // narrator only
 let meta = null, players = {}, presence = {}, requests = {}, pub = null, priv = null;
 let sent = {}, ballot = [], asking = null, peek = false;  // my latest choice, half-filled ballot, card held up
 let engine = null, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
-const now = () => Date.now() + offset;
+let clockKnown;
+const clockReady = new Promise((r) => { clockKnown = r; });
+const now = () => Math.floor(Date.now() + offset);
 const at = (path) => ref(db, `rooms/${code}/${path}`);
 const isHost = () => !!meta && meta.host === me;
 const nameOf = (id) => (pub && pub.players.find((x) => x.id === id) || {}).name || players[id] || 'Someone';
@@ -80,7 +85,7 @@ function start() {
     connectAuthEmulator(auth, `http://${location.hostname}:9099`, { disableWarnings: true });
     connectDatabaseEmulator(db, location.hostname, 9000);
   }
-  onValue(ref(db, '.info/serverTimeOffset'), (s) => { offset = s.val() || 0; });
+  onValue(ref(db, '.info/serverTimeOffset'), (s) => { offset = s.val() || 0; clockKnown(); });
   onAuthStateChanged(auth, (u) => { if (u && u.uid !== me) { me = u.uid; boot(); } });
   signInAnonymously(auth).catch((e) => { console.error(e); screen = 'msg'; message = 'Couldn\u2019t connect. Check your connection, then reload.'; render(); });
 }
@@ -106,7 +111,9 @@ function myName() {
   store.set('name', n);
   return n;
 }
-async function createRoom() {
+// One of these at a time: two quick taps must not open two tables or join while opening.
+const once = (f) => async () => { if (busy) return; busy = true; try { await f(); } finally { busy = false; } };
+const createRoom = once(async () => {
   const name = myName(); if (!name) return;
   try {
     if ((await get(ref(db, 'config/creationLocked'))).val() === true) return toast('New tables are switched off right now.');
@@ -122,8 +129,8 @@ async function createRoom() {
       } catch (e) { if (i >= 3) throw e; }
     }
   } catch (e) { console.error(e); toast('Couldn\u2019t open a table. Wait half a minute and try again.'); }
-}
-async function joinRoom() {
+});
+const joinRoom = once(async () => {
   const name = myName(); if (!name) return;
   const c = $('code').value.trim().toUpperCase();
   try {
@@ -141,26 +148,30 @@ async function joinRoom() {
     }
     wait(c, m);
   } catch (e) { fail(e); }
-}
+});
 function wait(c, m) {
+  cleanup();
+  const v = visit;
   code = c; meta = m; screen = 'wait'; store.set('room', c); render();
-  const u = onValue(at(`requests/${me}`), async (s) => {
+  const closed = () => { if (visit === v) leaveTo('This table has closed.'); };
+  unsubs.push(onValue(at(`requests/${me}`), async (s) => {
     if (s.exists()) return;
-    u();
-    if (code !== c || screen !== 'wait') return;
-    if ((await get(at(`players/${me}`))).exists()) enter(c, m);
-    else leaveTo('The narrator didn\u2019t let you in this time.');
-  }, () => leaveTo('This table has closed.'));
-  unsubs.push(u);
+    try {
+      const seated = (await get(at(`players/${me}`))).exists();
+      if (visit !== v) return;
+      if (seated) enter(c, m); else leaveTo(`${m.name} didn\u2019t let you in this time.`);
+    } catch { closed(); }
+  }, closed));
 }
 function enter(c, m) {
   cleanup();
+  const v = visit;
   code = c; meta = m; screen = 'room'; store.set('room', c);
-  const gone = () => { if (code === c) leaveTo(isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.'); };
+  const gone = () => { if (visit === v) leaveTo(isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.'); };
   const on = (path, cb) => unsubs.push(onValue(at(path), (s) => { cb(s.val()); render(); }, gone));
   unsubs.push(onValue(ref(db, '.info/connected'), (s) => {
     if (!s.val()) return;
-    onDisconnect(at(`presence/${me}`)).set(false).then(() => code === c && set(at(`presence/${me}`), true)).catch(() => {});
+    onDisconnect(at(`presence/${me}`)).set(false).then(() => visit === v && set(at(`presence/${me}`), true)).catch(() => {});
   }));
   unsubs.push(onValue(at('meta'), (s) => { if (!s.exists()) gone(); }, gone));
   on('presence', (v) => { presence = v || {}; });
@@ -168,6 +179,9 @@ function enter(c, m) {
     const next = v ? parse(v) : null;
     if (!next || !pub || next.step !== pub.step) { ballot = []; sent = {}; asking = null; }
     pub = next;
+    const here = (id) => pub.players.some((x) => x.id === id && !x.dead);
+    ballot = ballot.filter(here);                         // they may have left since
+    if (asking && !here(asking.bot)) asking = null;
   });
   if (isHost()) {
     on('pin', (v) => { pin = v || ''; });
@@ -176,14 +190,15 @@ function enter(c, m) {
       players = v || {};
       if (engine) { for (const id of engine.alive()) if (!players[id]) engine.remove(id, now()); publish(); }
     });
-    host(c);
+    host(v);
   } else {
     on('players', (v) => { players = v || {}; });
-    on(`private/${me}`, (v) => { priv = v ? parse(v) : null; });
+    on(`private/${me}`, (v) => { priv = v ? parse(v) : null; settle(); });
   }
   render();
 }
 function cleanup() {
+  visit++;
   for (const u of unsubs) u();
   unsubs = [];
   if (releaseLock) releaseLock();
@@ -213,26 +228,40 @@ async function leave() {
 }
 
 // ---------- narrator: run the game ----------
-async function host(c) {
+async function host(v) {
+  const c = code;
   // Only one tab may referee. A second one waits here until the first is closed.
   if (navigator.locks) {
-    await new Promise((got) => navigator.locks.request('mafia-' + c, () => {
-      got();
-      return new Promise((release) => { releaseLock = release; });
-    }));
-    if (code !== c || !isHost()) { if (releaseLock) releaseLock(); return; }
+    const release = await new Promise((got) => navigator.locks.request('mafia-' + c, () => new Promise((r) => got(r))));
+    if (visit !== v) return release();
+    releaseLock = release;
   }
-  try {
-    const saved = (await get(at('engine'))).val();
-    if (code !== c) return;
-    if (saved) engine = new Engine(parse(saved), secure);
-  } catch (e) { fail(e); return; }
+  // Load everything first, then start refereeing in one go. Half-loaded, the clock would run on guesses.
+  let saved, seated;
+  for (;;) {
+    try {
+      await clockReady;
+      saved = (await get(at('engine'))).val();
+      seated = (await get(at('players'))).val() || {};
+      break;
+    } catch (e) {
+      if (visit !== v) return;
+      fail(e);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    if (visit !== v) return;
+  }
+  if (visit !== v) return;
+  players = seated;
+  if (saved) {
+    engine = new Engine(parse(saved), secure);
+    // The saved state is from the last change; this device remembers the last tick.
+    const [room0, last] = store.get('last').split(' ');
+    if (room0 === c && Number(last) > engine.g.last) engine.g.last = Number(last);
+    engine.tick(now());
+    for (const id of engine.alive()) if (!players[id]) engine.remove(id, now());   // left while we were away
+  }
   hosting = true;
-  if (engine) {                               // someone may have left while we were away
-    players = (await get(at('players'))).val() || {};
-    if (code !== c) return;
-    for (const id of engine.alive()) if (!players[id]) engine.remove(id, now());
-  }
   unsubs.push(onValue(at('input'), (s) => { inputs = s.val() || {}; takeInputs(); }));
   wake();
   render();
@@ -246,7 +275,7 @@ function publish() {
   if (!engine || engine.g.rev === lastRev) return;
   lastRev = engine.g.rev;
   const u = { public: JSON.stringify(engine.publicView()), engine: JSON.stringify(engine.g) };
-  if (engine.g.order.includes(me)) priv = parse(JSON.stringify(engine.privateView(me)));
+  if (engine.g.order.includes(me)) { priv = parse(JSON.stringify(engine.privateView(me))); settle(); }
   for (const id of engine.g.order) {
     if (isBot(id) || id === me) continue;
     const s = JSON.stringify(engine.privateView(id));
@@ -256,11 +285,18 @@ function publish() {
   render();                                   // private picks change the narrator's view only
 }
 ticker.onmessage = () => {
-  if (hosting && engine) { engine.tick(now()); runBots(engine, now()); publish(); }
+  if (hosting && engine) {
+    engine.tick(now());
+    takeInputs();                             // again: a choice made while paused or offline still counts
+    runBots(engine, now());
+    publish();
+    store.set('last', `${code} ${engine.g.last}`);
+  }
   drawClock();
 };
-const narrate = (f) => () => { f(engine, now()); publish(); };
+const narrate = (f) => () => { if (!engine || shown !== engine.g.step) return; f(engine, now()); publish(); };
 function deal() {
+  if (!hosting || engine) return;
   const list = Object.entries(players).map(([id, name]) => ({ id, name }));
   for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(secure() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
   lastRev = -1; lastPriv = {}; priv = null;
@@ -268,8 +304,11 @@ function deal() {
   publish(); wake(); render();
 }
 function backToLobby() {
-  engine = null; lastRev = -1; lastPriv = {};
-  update(ref(db, `rooms/${code}`), { public: null, engine: null, private: null }).catch(fail);
+  if (!engine || engine.g.phase !== 'over') return;
+  const old = engine, v = visit;
+  engine = null; priv = null; lastRev = -1; lastPriv = {};
+  update(ref(db, `rooms/${code}`), { public: null, engine: null, private: null })
+    .catch((e) => { if (visit === v && !engine) engine = old; fail(e); });
 }
 function admit(id) {
   // A person takes a bot's seat when the table is full.
@@ -304,17 +343,33 @@ async function wake() { try { lock = await navigator.wakeLock.request('screen');
 document.addEventListener('visibilitychange', () => { if (!document.hidden && lock) wake(); });
 
 // ---------- player: send a choice ----------
-function send(v) {
-  const k = pub.step;
-  sent = { k, v };
-  set(at(`input/${me}`), { k, v }).catch((e) => { sent = {}; fail(e); render(); });
-  render();
+// `sent` is only a guess shown until the host confirms it in my private view. After that the host's
+// record is the truth, so a choice the host refused or voided never stays lit on screen.
+function current() {
+  if (!pub || shown !== pub.step) { toast('Too late. The game has moved on.'); render(); return false; }
+  if (pub.paused) { toast('The game is paused.'); return false; }
+  return true;
 }
+function send(v) {
+  if (!current()) return;
+  const mine = { k: pub.step, v };
+  sent = mine;
+  set(at(`input/${me}`), mine).catch((e) => { if (sent === mine) sent = {}; fail(e); render(); });
+  const check = () => {
+    if (sent !== mine) return;
+    if (!pub.paused && presence[meta.host] !== false) { sent = {}; render(); } else setTimeout(check, 4000);
+  };
+  setTimeout(check, 4000);
+  settle(); render();
+}
+const recorded = () => (priv && pub && priv.step === pub.step && (priv.mine || (priv.picks || {})[me])) || null;
+function settle() { if (sent.v && recorded() === sent.v) sent = {}; }
 function ask(bot, q, about = '') {
+  if (!current()) return;
   set(at(`input/${me}`), { k: pub.step, v: `ask|${bot}|${q}|${about}|${Math.floor(secure() * 1e9)}` }).catch(fail);
   asking = null; render();
 }
-const myChoice = () => (sent.k === pub.step ? sent.v : priv && priv.step === pub.step ? priv.mine || (priv.picks || {})[me] : null) || null;
+const myChoice = () => (sent.k === pub.step && sent.v) || recorded();
 
 // ---------- drawing ----------
 // Never rebuild the page under a finger: the tap would be lost. Catch up on release.
@@ -323,11 +378,12 @@ window.addEventListener('pointerdown', (e) => { pressing = e.target instanceof E
 for (const t of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(t, () => {
   if (peek) flip(false);
   pressing = false;
-  setTimeout(() => { if (stale && !pressing) render(); });
+  setTimeout(() => { if (stale && !pressing) render(); }, 80);   // after the click that follows a tap
 });
 function render() {
   if (pressing || peek) { stale = true; return; }
   stale = false;
+  shown = pub ? pub.step : 0;
   const time = screen === 'room' && pub && pub.phase === 'night' ? 'night' : 'day';
   document.body.dataset.time = time;
   document.body.dataset.uid = me || '';
@@ -484,7 +540,8 @@ function secrets() {
 const hand = () => h('div', { class: 'hand rule' }, handCard(), h('p', { id: 'secret', 'aria-live': 'polite' }, PROMPT));
 
 function playing() {
-  if (!priv || !pub.players.some((x) => x.id === me)) return [heading(), p('say', pub.say), p('', 'You\u2019ll be dealt in next game.'), btn('Leave the table', leave)];
+  if (!priv && pub.players.some((x) => x.id === me)) return [heading(), p('say', 'Your card is on its way\u2026')];
+  if (!pub.players.some((x) => x.id === me)) return [heading(), p('say', pub.say), p('', 'You\u2019ll be dealt in next game.'), btn('Leave the table', leave)];
   const dead = pub.players.find((x) => x.id === me).dead;
   const out = btn(isHost() ? 'Close the table' : 'Leave the table', leave);
   if (pub.phase === 'over') return [...ending(), out];
@@ -495,7 +552,6 @@ function playing() {
 }
 
 function action(mine) {
-  const has = (pub.in || []).includes(me);
   switch (pub.phase) {
     case 'deal': return [handCard(true), h('p', { id: 'secret', class: 'lede', 'aria-live': 'polite' }, PROMPT),
       btn(mine ? 'Waiting for the others' : 'I\u2019ve seen my card', () => send('ready'), 'main', { disabled: !!mine }), p('small', `${pub.mafia} mafia at this table. ${pub.in.length} of ${pub.players.length} ready.`)];
@@ -509,14 +565,14 @@ function action(mine) {
             note: (id) => (priv.partners.includes(id) ? 'Mafia' : Object.keys(all).filter((x) => all[x] === id && x !== me).map((x) => `${nameOf(x)} wants this`).join('. ')) })];
       }
       if (mine) {
-        const seen = priv.notes && priv.notes.find((n) => n.night === pub.night);
+        const seen = priv.notes && priv.notes.filter((n) => n.night === pub.night).pop();
         return [p('say', priv.role === 'angel' ? `You\u2019re watching over ${nameOf(mine)} tonight.` : seen ? `${nameOf(seen.id)} is ${A_ROLE[seen.role]}.` : 'Checking\u2026'), p('lede', 'Go back to sleep.')];
       }
       return [priv.role === 'angel' && priv.lastSaved && p('', `You saved ${nameOf(priv.lastSaved)} last night, so not them again.`),
         seats({ pick: send, can: (id) => (priv.role === 'angel' ? id !== priv.lastSaved : id !== me) })];
     }
     case 'day': {
-      const on = sent.k === pub.step ? sent.v === 'ready' : has;
+      const on = mine === 'ready';
       const alive = pub.players.filter((x) => !x.dead && !isBot(x.id)).length;
       return [seats({ only: isBot, chosen: asking ? [asking.bot] : [], pick: (id) => { asking = asking && asking.bot === id ? null : { bot: id }; render(); if (asking) $('ask').scrollIntoView({ block: 'nearest' }); },
         note: (id) => (isBot(id) ? !pub.players.find((x) => x.id === id).dead && 'Tap to question' : pub.in.includes(id) && 'Ready for names') }),

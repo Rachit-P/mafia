@@ -13,6 +13,20 @@ const T = { deal: 45 * S, night: 30 * S, nominate: 60 * S, defence: 15 * S, vote
 const MAX_QUESTIONS = 6;                     // per person per day
 const NIGHT = ['mafia', 'angel', 'sheriff'];
 
+// Every legal phase change. Anything else is a bug and throws instead of limping on.
+// A trial goes straight to night when a defendant leaves town.
+const NEXT = {
+  '': ['deal'],
+  deal: ['night', 'over'],
+  night: ['night', 'day', 'over'],           // mafia, angel, sheriff, then morning
+  day: ['nominate', 'over'],
+  nominate: ['defence', 'verdict', 'over'],
+  defence: ['defence', 'vote', 'night', 'over'],
+  vote: ['vote', 'verdict', 'night', 'over'],
+  verdict: ['night', 'over'],
+  over: [],
+};
+
 export class Engine {
   constructor(state, rng = Math.random) { this.g = state; this.rng = rng; }
 
@@ -85,9 +99,13 @@ export class Engine {
 
   log(text) { this.g.log.push(text); }
 
-  enter(phase, ms, now, say) {
+  // The only way to change phase. `own` holds the fields that exist only within that phase.
+  enter(phase, ms, now, say, own = {}) {
     const g = this.g;
-    Object.assign(g, { phase, deadline: ms ? now + ms : null, minEnd: now, inputs: {}, say });
+    if (!NEXT[g.phase].includes(phase)) throw new Error(`Illegal phase change: ${g.phase} -> ${phase}`);
+    Object.assign(g, { role: null, speaker: null, revote: false, asideAt: null }, own,
+      { phase, entered: now, deadline: ms ? now + ms : null, minEnd: now, inputs: {}, say });
+    if (phase === 'over') g.paused = false;
     g.step++; g.rev++;
   }
 
@@ -154,10 +172,9 @@ export class Engine {
     const gap = now - g.last;
     g.last = now;
     if (g.phase === 'over') return;
-    // The narrator's device slept or reloaded: give everybody the lost time back.
-    if ((g.paused || gap > 5 * S) && gap > 0) {
-      if (g.deadline) g.deadline += gap;
-      g.minEnd += gap;
+    // Paused, or the host's device slept, reloaded or had its clock changed: nobody loses or gains time.
+    if (g.paused || Math.abs(gap) > 5 * S) {
+      this.shift(gap);
       if (!g.paused) g.rev++;
     }
     if (g.paused) return;
@@ -168,10 +185,23 @@ export class Engine {
     if ((g.deadline && now >= g.deadline) || (now >= g.minEnd && this.done())) this.advance(now);
   }
 
+  // Every stored time moves together.
+  shift(by) {
+    const g = this.g;
+    for (const k of ['deadline', 'minEnd', 'entered', 'asideAt']) if (g[k]) g[k] += by;
+    for (const x of [...g.asks, ...Object.values(g.bots)]) x.at += by;
+  }
+
   // ---------- narrator controls ----------
-  next(now) { if (this.g.phase !== 'over' && !this.g.paused) this.advance(now); }
+  // A second tap within a second was meant for the phase that just ended.
+  next(now) { if (this.g.phase !== 'over' && !this.g.paused && now - this.g.entered >= S) this.advance(now); }
   addTime(ms) { if (this.g.deadline) { this.g.deadline += ms; this.g.rev++; } }
-  pause(on, now) { this.tick(now); this.g.paused = on; this.g.rev++; }
+  pause(on, now) {
+    this.tick(now);
+    if (this.g.phase === 'over') return;
+    this.g.paused = on;
+    this.g.rev++;
+  }
   remove(id, now) {
     const g = this.g;
     if (!this.isAlive(id) || g.phase === 'over') return;
@@ -199,7 +229,6 @@ export class Engine {
       case 'nominate': return this.countBallots(now);
       case 'defence':
         if (g.speaker === 0) return this.defend(1, now);
-        g.revote = false;
         return this.enter('vote', T.vote, now, this.tell('vote', { a: g.trial[0], b: g.trial[1] }));
       case 'vote': return this.countVotes(now);
     }
@@ -212,8 +241,7 @@ export class Engine {
   }
   callRole(role, now) {
     const g = this.g;
-    g.role = role;
-    this.enter('night', T.night, now, this.tell(role));
+    this.enter('night', T.night, now, this.tell(role), { role });
     // A dead angel or sheriff is still called, for a believable while, so silence gives nothing away.
     g.minEnd = now + (role === 'mafia' ? 4 * S : (7 + this.rng() * 8) * S);
   }
@@ -238,8 +266,7 @@ export class Engine {
     const text = dies ? this.tell('murder', { n: kill }) : this.tell('quiet');
     this.log(`Night ${g.night}: ${dies ? `${this.name(kill)} was murdered` : 'nobody died'}.`);
     if (this.checkWin(now, text)) return;
-    this.enter('day', g.dayMs, now, text);
-    g.asideAt = now + (15 + this.rng() * 15) * S;
+    this.enter('day', g.dayMs, now, text, { asideAt: now + (15 + this.rng() * 15) * S });
     if (!this.humans().length) g.minEnd = now + 35 * S;  // only bots left: long enough to watch
   }
 
@@ -256,8 +283,7 @@ export class Engine {
   }
   defend(i, now) {
     const g = this.g;
-    g.speaker = i;
-    this.enter('defence', T.defence, now, this.tell(i ? 'defence2' : 'defence1', { a: g.trial[0], b: g.trial[1] }));
+    this.enter('defence', T.defence, now, this.tell(i ? 'defence2' : 'defence1', { a: g.trial[0], b: g.trial[1] }), { speaker: i });
   }
 
   countVotes(now) {
@@ -267,9 +293,8 @@ export class Engine {
     const va = forIt(a), vb = forIt(b);
     const list = (t, v) => `${this.name(t)} ${v.length}${v.length ? ` (${v.map((x) => this.name(x)).join(', ')})` : ''}`;
     if (va.length === vb.length && !g.revote) {
-      g.revote = true;
       this.log(`Day ${g.night}: tied vote. ${list(a, va)}; ${list(b, vb)}.`);
-      return this.enter('vote', T.vote, now, this.tell('tie', { a, b }));
+      return this.enter('vote', T.vote, now, this.tell('tie', { a, b }), { revote: true });
     }
     g.votes = { ...g.inputs };
     const out = va.length === vb.length ? null : va.length > vb.length ? a : b;

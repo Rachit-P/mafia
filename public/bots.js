@@ -69,13 +69,19 @@ class Brain {
     if (pub.phase === 'day') this.answer();
     if (this.now < mem.at) return;
     if (pub.phase === 'night') return this.night();        // may change its mind to match its partners
-    if (mem.done) return;
-    mem.done = true;
+    // For anything with a recorded answer, the table is the truth: a voided ballot is written again.
+    const given = pub.phase === 'vote' ? pub.votes[this.id] : pub.phase !== 'day' && (pub.in || []).includes(this.id);
+    if (given || mem.done) return;
+    mem.done = pub.phase === 'day';
     if (pub.phase === 'deal') this.send('ready');
     if (pub.phase === 'day' && mem.talks) this.openUp();
     if (pub.phase === 'nominate') this.send(this.suspects().slice(0, 2).join(','));
     if (pub.phase === 'vote' && !pub.trial.includes(this.id)) this.send(pub.trial.slice().sort((a, b) => this.sus(b) - this.sus(a))[0]);
-    if (pub.phase === 'defence' && pub.trial[pub.speaker] === this.id) { this.defend(); mem.done = false; mem.at = this.now + 4 * S; if (mem.spoke === pub.step) this.send('ready'); mem.spoke = pub.step; }
+    if (pub.phase === 'defence' && pub.trial[pub.speaker] === this.id) { 
+      if (mem.spoke === pub.step) return this.send('ready');
+      this.defend();
+      mem.spoke = pub.step; mem.at = this.now + 4 * S;
+    }
   }
 
   // ---------- night ----------
@@ -121,7 +127,6 @@ class Brain {
     this.chance(0.6) ? this.accuse() : this.say('chatter');
   }
   defend() {
-    if (this.mem.spoke === this.pub.step) return;
     if (this.reveal()) return;
     const role = this.priv.role;
     const claim = role === 'sheriff' || role === 'angel' ? role : role === 'mafia' && this.chance(0.3) ? this.any(['angel', 'sheriff']) : null;

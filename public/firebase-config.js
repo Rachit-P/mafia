@@ -7,5 +7,5 @@ export const firebaseConfig = {
   projectId: 'mafia-e34b4',
   appId: '1:878732031954:web:8f12fb06c8e6de2a4eba0b',
 };
-// Optional App Check (reCAPTCHA v3) site key. Empty = off.
-export const recaptchaSiteKey = '';
+// App Check (reCAPTCHA Enterprise) site key, which is public too. Empty = off.
+export const recaptchaSiteKey = '6LcN_lYuAAAAACVRkdbfssQn2dWQ_8lb6UKiI5Je';

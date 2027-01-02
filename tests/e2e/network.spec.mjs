@@ -7,18 +7,24 @@ test.beforeAll(async () => {
   await fetch('http://127.0.0.1:9000/.settings/rules.json?ns=demo-mafia-default-rtdb', { method: 'PUT', headers: { authorization: 'Bearer owner' }, body: rules });
 });
 // A page whose database connection the test controls.
-async function open(browser, path = '/') {
+async function open(browser, path = '/', slow = 0) {
   const page = await (await browser.newContext()).newPage();
-  const net = { delay: 0, down: false, links: [] };
+  const net = { delay: slow, down: false, refuse: false, links: [] };
   await page.routeWebSocket(/:9000\//, (ws) => {
     if (net.down) return ws.close({ code: 3000 });
     const server = ws.connectToServer(), link = { ws, server, dead: false }, slow = net.delay;
     net.links.push(link);
-    ws.onMessage((m) => { if (!link.dead) server.send(m); });
+    ws.onMessage((m) => {
+      if (link.dead) return;
+      const ask = net.refuse && m[0] === '{' && JSON.parse(m).d;
+      if (ask && ['q', 'g', 'p', 'm', 'o'].includes(ask.a)) return ws.send(JSON.stringify({ t: 'd', d: { r: ask.r, b: { s: 'permission_denied', d: 'Permission denied' } } }));
+      server.send(m);
+    });
     server.onMessage((m) => { if (link.dead) return; if (slow) setTimeout(() => !link.dead && ws.send(m), slow); else ws.send(m); });
     ws.onClose(() => { if (!link.dead) server.close(); }); server.onClose(() => { if (!link.dead) ws.close({ code: 3000 }); });
   });
   await page.route(/:9000\/\.lp/, (r) => (net.down ? r.abort() : r.continue()));
+  if (slow) await page.route(/:9099\/.*signUp/, async (r) => { await new Promise((ok) => setTimeout(ok, slow)); await r.continue(); });
   page.on('dialog', (d) => d.accept());
   // The phone loses signal. The server doesn't know yet: it still has the old connection open.
   net.drop = () => { const l = net.links.at(-1); l.dead = true; l.ws.close({ code: 3000 }); return l; };
@@ -87,7 +93,7 @@ test('opening the page with no signal says so, then recovers by itself', async (
   const { guest } = await table(browser);
   guest.net.down = true;
   await guest.page.reload();
-  await expect(guest.page.getByText('Connecting')).toBeVisible({ timeout: 8000 });
+  await expect(guest.page.getByText('Connecting')).toBeVisible({ timeout: 12000 });
   guest.net.down = false;
   await expect(guest.page.getByText('At the table')).toBeVisible({ timeout: 40000 });
 });
@@ -123,4 +129,31 @@ test('a table that reaches 24 hours closes cleanly for its host', async ({ brows
   await expect(host.page.locator('#card')).toBeVisible();
   await fetch(`http://127.0.0.1:9000/rooms/${code}/meta/createdAt.json?ns=demo-mafia-default-rtdb`, { method: 'PUT', headers: { authorization: 'Bearer owner' }, body: String(Date.now() - 24 * 3600e3 + 1000) });
   await expect(host.page.getByText('a day old')).toBeVisible({ timeout: 12000 });
+});
+// App Check makes the first connection slower, and can turn a whole browser away.
+test('an ordinary slow first visit is not called a bad signal', async ({ browser }) => {
+  const { page } = await open(browser, '/', 4000);
+  for (let i = 0; i < 6; i++) { await expect(page.getByText('Shuffling')).toBeVisible({ timeout: 300 }); await page.waitForTimeout(500); }
+  await expect(page.getByLabel('Your name')).toBeVisible();
+});
+test('being turned away by App Check does not cost you your seat', async ({ browser }) => {
+  const { host, guest } = await table(browser);
+  for (const { page, net } of [guest, host]) {
+    net.refuse = true; net.drop().server.close();                       // mid-game
+    await expect(page.getByText('Your place is kept')).toBeVisible({ timeout: 30000 });
+    await page.reload();                                                // and again when opening the page
+    await expect(page.getByText('Your place is kept')).toBeVisible();
+    net.refuse = false;
+    await page.reload();
+    await expect(page.getByText('At the table')).toBeVisible();
+  }
+});
+test('a tap the database never answers is explained', async ({ browser }) => {
+  const { page, net } = await open(browser);
+  await page.getByLabel('Your name').fill('Nan');
+  await expect.poll(() => net.links.length).toBeGreaterThan(0);
+  await page.waitForTimeout(1000);
+  net.links.at(-1).dead = true;
+  await page.getByRole('button', { name: 'Open a new table' }).click();
+  await expect(page.getByText('This is taking a while')).toBeVisible({ timeout: 12000 });
 });

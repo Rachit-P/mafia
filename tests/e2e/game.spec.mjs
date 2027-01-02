@@ -30,7 +30,7 @@ test('deal, night, trial, refresh, and a winner', async ({ browser }) => {
   await expect(nan.getByText('At the table: 0')).toBeVisible();
   const code = await nan.locator('.roomcode').textContent();
 
-  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{6}$/);
   const pin = await nan.locator('#room-pin').textContent();
 
   // a stranger with the link but the wrong PIN gets nowhere
@@ -148,7 +148,7 @@ test('host plays with one friend and 14 bots', async ({ browser }) => {
   await shot(hal, '11-bots-lobby');
 
   // a friend arrives at a full table and takes a bot's seat
-  await expect(hal.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  await expect(hal.locator('#room-pin')).toHaveText(/^[0-9]{6}$/);
   const pam = await open(`/?room=${code}`);
   await pam.getByLabel('Your name').fill('Pam');
   await pam.getByLabel('PIN').fill(await hal.locator('#room-pin').textContent());
@@ -200,7 +200,7 @@ test('the screen follows the host: pauses, double taps and a voided ballot', asy
   await nan.getByRole('button', { name: 'Fill to 8' }).click();
   await expect(nan.getByText('At the table: 8')).toBeVisible();
   for (let i = 0; i < 2; i++) { await nan.getByRole('button', { name: 'Remove' }).first().click(); await expect(nan.getByText(`At the table: ${7 - i}`)).toBeVisible(); }
-  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{6}$/);
   const pin = await nan.locator('#room-pin').textContent();
   const [ann, ben] = [await open(`/?room=${code}`), await open(`/?room=${code}`)];
   for (const [p, n] of [[ann, 'Ann'], [ben, 'Ben']]) {
@@ -218,8 +218,8 @@ test('the screen follows the host: pauses, double taps and a voided ballot', asy
   await expect(ann.getByText('Day 1')).toBeVisible();
 
   // somebody asks to join mid-game: the host sees it, and they watch
-  const cat = await open(`/?room=${code}`);
-  await cat.getByLabel('Your name').fill('Cat'); await cat.getByLabel('PIN').fill(pin);
+  const cat = await open(`/?room=${code}`);                        // Cat's name has invisible characters in it
+  await cat.getByLabel('Your name').fill(' C\u00adat\u3164'); await cat.getByLabel('PIN').fill(pin);
   await cat.getByRole('button', { name: 'Join the table' }).click();
   await nan.getByRole('button', { name: 'Let in' }).click();
   await expect(cat.getByText('dealt in next game')).toBeVisible();
@@ -278,7 +278,7 @@ test('reloading while paused keeps the clock, and a held card survives the game 
   await nan.getByRole('button', { name: 'I\u2019m narrating' }).click();
   await expect(nan.getByText('At the table: 0')).toBeVisible();
   for (let i = 1; i < 5; i++) { await nan.getByRole('button', { name: 'Add a bot' }).click(); await expect(nan.getByText(`At the table: ${i}`)).toBeVisible(); }
-  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{6}$/);
   const ann = await open(`/?room=${code}`);
   await ann.getByLabel('Your name').fill('Ann'); await ann.getByLabel('PIN').fill(await nan.locator('#room-pin').textContent());
   await ann.getByRole('button', { name: 'Join the table' }).click();
@@ -371,7 +371,7 @@ test('being removed while reading the guide says so, and forgets the old invite 
   await nan.getByLabel('Your name').fill('Nan');
   await nan.getByRole('button', { name: 'Open a new table' }).click();
   const code = await nan.locator('.roomcode').textContent();
-  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{4}$/);
+  await expect(nan.locator('#room-pin')).toHaveText(/^[0-9]{6}$/);
   const ann = await open(`/?room=${code}`);
   await ann.getByLabel('Your name').fill('Ann'); await ann.getByLabel('PIN').fill(await nan.locator('#room-pin').textContent());
   await ann.getByRole('button', { name: 'Join the table' }).click();

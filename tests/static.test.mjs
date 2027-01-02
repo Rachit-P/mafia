@@ -32,7 +32,7 @@ test('the online/offline script refuses a wrong or broken key without showing it
   for (const u of ['http://x.firebaseio.com', 'https://firebaseio.com.evil.test']) assert.throws(() => databaseHost({ databaseURL: u }));
 });
 test('workflows are pinned, and the Firebase key is only used from its own environment', () => {
-  for (const f of ['pages', 'checks', 'game-online', 'game-offline']) {
+  for (const f of ['pages', 'checks', 'game-online', 'game-offline', 'tidy']) {
     const y = file(`.github/workflows/${f}.yml`);
     for (const [, u] of y.matchAll(/uses: (\S+)/g)) assert.match(u, /^actions\/[a-z-]+@[0-9a-f]{40}$/, f);
     assert.doesNotMatch(y, /pull_request_target|\bworkflow_run\b|write-all/); assert.match(y, /^permissions:/m);

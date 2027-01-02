@@ -119,3 +119,13 @@ test('the offline and online switches really lock and reopen the database', asyn
   has(run('online'), 'now online'); const again = await status();
   if (open !== 200 || shut !== 401 || again !== 200) throw new Error(JSON.stringify({ open, shut, again }));
 });
+test('a host cannot use a room as free storage', async () => {
+  for (const id of ['made-up', 'x'.repeat(200)]) {
+    await no(put('nan', `${R}/private/${id}`, 'x'.repeat(20000)));
+    await no(put('nan', `${R}/banned/${id}`, true));
+  }
+  await yes(put('nan', `${R}/private/ann`, '{}'));
+  await yes(upd('nan', { [`${R}/players/ann`]: null, [`${R}/banned/ann`]: true }));
+  await yes(put('nan', `${R}/private/ann`, '{"dead":1}'));            // someone who left is still in that game
+  await yes(put('nan', `${R}/private`, null));
+});

@@ -16,6 +16,7 @@ jobs:
   offline:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: firebase   # holds the key; limit it to the main branch in Settings > Environments
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,6 +27,7 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: node scripts/rtdb-power.mjs offline
       - name: Website -> offline
+        if: ${{ !cancelled() }}   # an emergency stop takes the site down even if the database step failed
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=offline

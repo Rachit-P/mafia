@@ -31,6 +31,21 @@ test('the online/offline script refuses a wrong or broken key without showing it
   assert.equal(databaseHost({ databaseURL: 'https://x-default-rtdb.asia-southeast1.firebasedatabase.app/' }), 'https://x-default-rtdb.asia-southeast1.firebasedatabase.app');
   for (const u of ['http://x.firebaseio.com', 'https://firebaseio.com.evil.test']) assert.throws(() => databaseHost({ databaseURL: u }));
 });
+test('workflows are pinned, and the Firebase key is only used from its own environment', () => {
+  for (const f of ['pages', 'checks', 'game-online', 'game-offline']) {
+    const y = file(`.github/workflows/${f}.yml`);
+    for (const [, u] of y.matchAll(/uses: (\S+)/g)) assert.match(u, /^actions\/[a-z-]+@[0-9a-f]{40}$/, f);
+    assert.doesNotMatch(y, /pull_request_target|workflow_run|write-all/); assert.match(y, /^permissions:/m);
+    if (/secrets\./.test(y)) assert.match(y, /^    environment: firebase\b/m, f);
+  }
+});
+test('a name cannot be made to look like somebody else', async () => {
+  const { freeName, cleanName } = await import('../public/lines.js');
+  for (const n of ['Ann', 'ANN', 'Ann\u00a0', ' Ann', 'An\u00adn', 'An\u200cn', 'Ann\u3164', '\uff21nn', 'A\u061cnn', 'Ann\u{e0041}']) assert.match(freeName(n, ['Ann']), / 2$/, JSON.stringify(n));
+  for (const n of ['\u3164', ' ', '\u200d', '\u00ad']) assert.equal(cleanName(n), 'Guest');
+  for (const n of ['Zo\u00eb', '\u0930\u091a\u093f\u0924', 'O\u2019Neil', '\u{1f468}\u200d\u{1f4bb} Sam']) assert.equal(freeName(n, ['Ann']), n);
+  assert.ok(freeName('\u{1f600}'.repeat(10), ['\u{1f600}'.repeat(10)]).length <= 20);
+});
 test('the Firebase library is the exact reviewed build', () => {
   assert.equal(createHash('sha256').update(file('public/vendor/firebase.bundle.js')).digest('hex'), 'af1862a095677492adf35c6642e717fad7fe71a6acf6ae81e8b38a7275b717cc');
 });

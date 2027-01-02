@@ -69,7 +69,8 @@ const rules = {
         '.validate': name,
       },
     },
-    banned: { '.read': host, $uid: { '.write': host, '.validate': 'newData.val() === true' } },
+    // Only for people who have been here, so a host can't fill a room with made-up entries.
+    banned: { '.read': host, $uid: { '.write': host, '.validate': `newData.val() === true && (data.exists() || ${room}.child('players/' + $uid).exists() || ${room}.child('requests/' + $uid).exists())` } },
     players: {
       '.read': member,
       $uid: {
@@ -86,7 +87,7 @@ const rules = {
     },
     public: { '.read': member, '.write': host, '.validate': text(60000) },
     engine: { '.read': host, '.write': host, '.validate': text(200000) },
-    private: { '.write': host, $uid: { '.read': `${mine} && (${player})`, '.validate': text(20000) } },
+    private: { '.write': host, $uid: { '.read': `${mine} && (${player})`, '.validate': `${text(20000)} && (data.exists() || ${room}.child('players/' + $uid).exists())` } },
     input: {
       '.read': host,
       $uid: {

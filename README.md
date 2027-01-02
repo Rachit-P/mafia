@@ -44,12 +44,12 @@ Each limit is per anonymous sign-in, and a determined script can make many of th
 
 ## Run it from GitHub
 Two buttons in the **Actions** tab (pick one, then Run workflow on `main`):
-- **Game offline** locks the database so nobody can read or write, then replaces the site with an "offline" page. Running games stop. Rooms are kept, not deleted.
+- **Game offline** locks the database so nobody can read or write, then replaces the site with an "offline" page. Running games stop. Rooms are kept, not deleted. If the database step fails, the site still goes offline but the run shows red: the database is **not** locked, so lock it by hand.
 - **Game online** publishes the repository's `database.rules.json` to the database, then puts the game back. Use it after a rules change too, instead of pasting them by hand.
 
 The site follows about a minute later. Until `public/firebase-config.js` is filled in, they switch only the website.
 
-One-time setup: in Google Cloud console > IAM & Admin > Service Accounts, for **this game's** project, create an account with only the **Firebase Realtime Database Admin** role, then Keys > Add key > JSON. In this repository, Settings > Secrets and variables > Actions, save the whole file as `FIREBASE_SERVICE_ACCOUNT`, then delete the download. Never commit it or paste it in a chat. Concur's key won't work here, and the buttons refuse it.
+One-time setup: in Google Cloud console > IAM & Admin > Service Accounts, for **this game's** project, create an account with only the **Firebase Realtime Database Admin** role, then Keys > Add key > JSON. In this repository, open Settings > Environments > `firebase` (create it if it's missing). Under Deployment branches choose **Selected branches** and add only `main`, then save the whole file there as the environment secret `FIREBASE_SERVICE_ACCOUNT` and delete the download. Don't save it as a repository secret: code pushed to any branch could then read it. Never commit it or paste it in a chat. Concur's key won't work here, and the buttons refuse it.
 
 Pushing to `main` always publishes the game page again, even while offline, but never touches the database. If the game should stay offline, run **Game offline** once more.
 

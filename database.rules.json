@@ -81,7 +81,7 @@
           ".read": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
           "$uid": {
             ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
-            ".validate": "newData.val() === true"
+            ".validate": "newData.val() === true && (data.exists() || root.child('rooms/' + $code).child('players/' + $uid).exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists())"
           }
         },
         "players": {
@@ -113,7 +113,7 @@
           ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
           "$uid": {
             ".read": "auth != null && $uid === auth.uid && (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())",
-            ".validate": "newData.isString() && newData.val().length <= 20000"
+            ".validate": "newData.isString() && newData.val().length <= 20000 && (data.exists() || root.child('rooms/' + $code).child('players/' + $uid).exists())"
           }
         },
         "input": {

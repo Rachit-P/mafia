@@ -28,6 +28,7 @@ export const STEPS = [
 
 const STUCK = [
   ['I can\u2019t get in', 'You need the table code and the 4-digit PIN. The PIN isn\u2019t in the invite link, so ask the host. After you tap [[Join the table]], the host still has to let you in.'],
+  ['I joined, but I have no card', 'A game is already going. You can watch, and you\u2019ll be dealt in next game.'],
   ['How do we talk?', 'Out loud, in the same room or on a call. The game has no chat or voice of its own.'],
   ['It says \u201cEyes down\u201d and nothing happens', 'It\u2019s night and someone else is choosing. Nothing is broken. Dead roles are still called, so a pause gives nothing away.'],
   ['Can I change my choice?', 'Mafia: yes, until you all agree. Final vote: yes, until everyone has voted. The angel, the sheriff and the two-name ballot: no.'],

@@ -1,4 +1,6 @@
 name: Deploy to GitHub Pages
+# The name records what was asked for. A push reads it back, so merging never undoes "Game offline".
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Website -> {0}', inputs.mode) || 'Deploy to GitHub Pages' }}
 
 on:
   push:
@@ -13,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # to look up whether the game was last switched online or offline
   pages: write
   id-token: write
 
@@ -36,7 +39,18 @@ jobs:
         run: npm test
       - name: Choose what to publish
         env:
-          MODE: ${{ github.event.inputs.mode || 'online' }}
+          ASKED: ${{ github.event.inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash   # with pipefail and -e: if the lookup fails, nothing is published
+        run: |
+          MODE="$ASKED"
+          if [ -z "$MODE" ]; then
+            LAST=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?event=workflow_dispatch&branch=main&per_page=1" --jq '.workflow_runs[0].display_title // ""')
+            if [ "$LAST" = "Website -> offline" ]; then MODE=offline; else MODE=online; fi
+          fi
+          echo "Publishing: $MODE"
+          echo "MODE=$MODE" >> "$GITHUB_ENV"
+      - name: Prepare the files   # apart from the step above, so our script never holds the token
         run: |
           if [ "$MODE" = "offline" ]; then
             echo "SITE_DIR=offline-page" >> "$GITHUB_ENV"

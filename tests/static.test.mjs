@@ -35,7 +35,7 @@ test('workflows are pinned, and the Firebase key is only used from its own envir
   for (const f of ['pages', 'checks', 'game-online', 'game-offline']) {
     const y = file(`.github/workflows/${f}.yml`);
     for (const [, u] of y.matchAll(/uses: (\S+)/g)) assert.match(u, /^actions\/[a-z-]+@[0-9a-f]{40}$/, f);
-    assert.doesNotMatch(y, /pull_request_target|workflow_run|write-all/); assert.match(y, /^permissions:/m);
+    assert.doesNotMatch(y, /pull_request_target|\bworkflow_run\b|write-all/); assert.match(y, /^permissions:/m);
     if (/secrets\./.test(y)) assert.match(y, /^    environment: firebase\b/m, f);
   }
 });
@@ -50,6 +50,15 @@ test('every button the guide mentions is really in the game', () => {
   const labels = [...file('public/guide.js').replace(/^\/\/.*$/gm, '').matchAll(/\[\[([^'[\]]+)\]\]/g)].map((m) => m[1]), app = file('public/app.js');
   assert.ok(labels.length > 12);
   for (const l of labels) assert.ok(app.includes(`'${l}'`), l);
+});
+test('a push keeps the site offline if it was last switched offline', () => {
+  const y = file('.github/workflows/pages.yml');
+  const script = y.match(/MODE="\$ASKED"[\s\S]*?\n {10}fi\n/)[0].replace(/^ {10}/gm, '');
+  const run = (asked, last) => execFileSync('bash', ['-eo', 'pipefail', '-c', `gh() { ${last === null ? 'return 1' : `echo '${last}'`}; }\n${script}echo "$MODE"`], { encoding: 'utf8', env: { PATH: process.env.PATH, ASKED: asked, GITHUB_REPOSITORY: 'a/b' } }).trim();
+  assert.match(y, /format\('Website -> \{0\}', inputs\.mode\)/);
+  assert.equal(run('', 'Website -> offline'), 'offline'); assert.equal(run('', 'Website -> online'), 'online'); assert.equal(run('', 'Deploy to GitHub Pages'), 'online');
+  assert.equal(run('online', 'Website -> offline'), 'online'); assert.equal(run('offline', 'Website -> online'), 'offline');
+  assert.throws(() => run('', null));
 });
 test('the Firebase library is the exact reviewed build', () => {
   assert.equal(createHash('sha256').update(file('public/vendor/firebase.bundle.js')).digest('hex'), 'af1862a095677492adf35c6642e717fad7fe71a6acf6ae81e8b38a7275b717cc');

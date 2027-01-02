@@ -129,3 +129,10 @@ test('a host cannot use a room as free storage', async () => {
   await yes(put('nan', `${R}/private/ann`, '{"dead":1}'));            // someone who left is still in that game
   await yes(put('nan', `${R}/private`, null));
 });
+test('the host can change the PIN, which shuts out anyone holding the old one', async () => {
+  for (const who of ['ann', 'zed', null]) await no(put(who, `${R}/pin`, '9999'));
+  await no(put('nan', `${R}/pin`, 'abcd')); await no(put('nan', `${R}/pin`, null));
+  await yes(upd('nan', { [`${R}/players/ann`]: null, [`${R}/banned/ann`]: true, [`${R}/pin`]: '9999', [`${R}/requests/cat`]: null }));
+  await yes(guess('zed', '1234')); await no(ask('zed'));
+  await admin('limits', null); await yes(guess('zed', '9999')); await yes(ask('zed'));
+});

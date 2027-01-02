@@ -25,7 +25,7 @@ The host's tab must stay open. If it reloads or sleeps, the game waits and then 
 Players can open **How to play** from the front page, the lobby, or the **?** at the top of the screen during a game; it jumps to the step the game is on. Send `<your link>#how-to-play` to people before game night. Its words are in `public/guide.js`.
 
 ## Security
-- **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people.
+- **Getting in:** you need the room code, the 4-digit PIN (shown to the narrator, never in the link) and the narrator's approval. The narrator can remove or ban people at any time. A ban also changes the PIN, since a private window gives a banned person a new sign-in. Someone who leaves mid-game and comes back can watch, but sees no cards.
 - **Limits, enforced by the database:** one PIN guess per 5 seconds per person, one join request per second per room, one open room per person, one new room per 30 seconds.
 - **Names** can't contain invisible or text-reversing characters.
 - **The page** runs only its own scripts (strict content policy), loads no analytics, and refuses to run inside another site's frame.
@@ -53,7 +53,7 @@ The site follows about a minute later. Until `public/firebase-config.js` is fill
 
 One-time setup: in Google Cloud console > IAM & Admin > Service Accounts, for **this game's** project, create an account with only the **Firebase Realtime Database Admin** role, then Keys > Add key > JSON. In this repository, open Settings > Environments > `firebase` (create it if it's missing). Under Deployment branches choose **Selected branches** and add only `main`, then save the whole file there as the environment secret `FIREBASE_SERVICE_ACCOUNT` and delete the download. Don't save it as a repository secret: code pushed to any branch could then read it. Never commit it or paste it in a chat. Concur's key won't work here, and the buttons refuse it.
 
-Pushing to `main` always publishes the game page again, even while offline, but never touches the database. If the game should stay offline, run **Game offline** once more.
+Pushing to `main` updates the site but keeps it online or offline, whichever you last chose. It never touches the database.
 
 ## Development
 Needs Node 22+, Java and the Firebase CLI.

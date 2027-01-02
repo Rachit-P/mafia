@@ -350,7 +350,8 @@ export class Engine {
     if (role === 'sheriff') v.notes = g.notes;
     if (g.phase === 'night' && g.role === role && !g.dead[id]) v.picks = role === 'mafia' ? g.inputs : { [id]: g.inputs[id] || null };
     else if (g.inputs[id]) v.mine = g.inputs[id];
-    if (g.dead[id]) Object.assign(v, this.secrets());   // the dead get to watch
+    // The dead get to watch. Someone who left does not, or leaving and rejoining would show every card.
+    if (g.dead[id] && g.dead[id] !== 'left') Object.assign(v, this.secrets());
     return v;
   }
 }

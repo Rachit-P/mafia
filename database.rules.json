@@ -29,7 +29,7 @@
             ".validate": "newData.isString() && newData.val().length === 5"
           },
           "pin": {
-            ".validate": "newData.isString() && newData.val().length === 4"
+            ".validate": "newData.isString() && newData.val().length <= 6"
           },
           "$other": {
             ".validate": false
@@ -52,7 +52,7 @@
             ".validate": "newData.isString()"
           },
           "name": {
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && newData.val().matches(/^[^ ]/) && newData.val().matches(/[^ ]$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff') && !newData.val().contains('\\u00a0') && !newData.val().contains('\\u00ad') && !newData.val().contains('\\u034f') && !newData.val().contains('\\u061c') && !newData.val().contains('\\u115f') && !newData.val().contains('\\u1160') && !newData.val().contains('\\u180e') && !newData.val().contains('\\u2800') && !newData.val().contains('\\u3000') && !newData.val().contains('\\u3164') && !newData.val().contains('\\uffa0')"
           },
           "createdAt": {
             ".validate": "newData.val() === now"
@@ -63,8 +63,8 @@
         },
         "pin": {
           ".read": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
-          ".write": "(auth != null && !root.child('rooms/' + $code).exists() && newData.parent().child('meta/host').val() === auth.uid) || (auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && newData.exists())",
-          ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}$/)"
+          ".write": "(auth != null && !root.child('rooms/' + $code).exists() && newData.parent().child('meta/host').val() === auth.uid) || (auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000 && newData.exists())",
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}([0-9][0-9])?$/)"
         },
         "lastRequest": {
           ".write": "auth != null && newData.val() === now && (!data.exists() || data.val() < now - 1000) && !root.child('rooms/' + $code).child('requests/' + auth.uid).exists() && newData.parent().child('requests/' + auth.uid).exists()"
@@ -74,13 +74,13 @@
           "$uid": {
             ".read": "auth != null && $uid === auth.uid",
             ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && !newData.exists()) || (auth != null && $uid === auth.uid && !newData.exists()) || (auth != null && $uid === auth.uid && !data.exists() && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000 && newData.parent().parent().child('lastRequest').val() === now && root.child('limits/' + auth.uid + '/join').child('at').val() > now - 30000 && root.child('limits/' + auth.uid + '/join').child('room').val() === $code && root.child('limits/' + auth.uid + '/join').child('pin').val() === root.child('rooms/' + $code).child('pin').val() && !root.child('rooms/' + $code).child('players/' + auth.uid).exists() && !root.child('rooms/' + $code).child('banned/' + auth.uid).exists() && root.child('rooms/' + $code).child('meta/host').val() !== auth.uid)",
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && newData.val().matches(/^[^ ]/) && newData.val().matches(/[^ ]$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff') && !newData.val().contains('\\u00a0') && !newData.val().contains('\\u00ad') && !newData.val().contains('\\u034f') && !newData.val().contains('\\u061c') && !newData.val().contains('\\u115f') && !newData.val().contains('\\u1160') && !newData.val().contains('\\u180e') && !newData.val().contains('\\u2800') && !newData.val().contains('\\u3000') && !newData.val().contains('\\u3164') && !newData.val().contains('\\uffa0')"
           }
         },
         "banned": {
           ".read": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
           "$uid": {
-            ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
+            ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
             ".validate": "newData.val() === true && (data.exists() || root.child('rooms/' + $code).child('players/' + $uid).exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists())"
           }
         },
@@ -88,8 +88,8 @@
           ".read": "((auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid) || (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())) && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
           "$uid": {
             ".read": "auth != null && $uid === auth.uid",
-            ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && (!newData.exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists() || $uid === auth.uid || $uid.matches(/^bot-[0-9]{1,2}$/))) || (auth != null && $uid === auth.uid && !newData.exists())",
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff')"
+            ".write": "(auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000 && (!newData.exists() || root.child('rooms/' + $code).child('requests/' + $uid).exists() || $uid === auth.uid || $uid.matches(/^bot-[0-9]{1,2}$/))) || (auth != null && $uid === auth.uid && !newData.exists())",
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val().matches(/^[^\u0001-\u001f\u007f-\u009f]+$/) && newData.val().matches(/^[^ ]/) && newData.val().matches(/[^ ]$/) && !newData.val().contains('\\u200b') && !newData.val().contains('\\u200e') && !newData.val().contains('\\u200f') && !newData.val().contains('\\u2028') && !newData.val().contains('\\u2029') && !newData.val().contains('\\u202a') && !newData.val().contains('\\u202b') && !newData.val().contains('\\u202c') && !newData.val().contains('\\u202d') && !newData.val().contains('\\u202e') && !newData.val().contains('\\u2060') && !newData.val().contains('\\u2066') && !newData.val().contains('\\u2067') && !newData.val().contains('\\u2068') && !newData.val().contains('\\u2069') && !newData.val().contains('\\ufeff') && !newData.val().contains('\\u00a0') && !newData.val().contains('\\u00ad') && !newData.val().contains('\\u034f') && !newData.val().contains('\\u061c') && !newData.val().contains('\\u115f') && !newData.val().contains('\\u1160') && !newData.val().contains('\\u180e') && !newData.val().contains('\\u2800') && !newData.val().contains('\\u3000') && !newData.val().contains('\\u3164') && !newData.val().contains('\\uffa0')"
           }
         },
         "presence": {
@@ -101,18 +101,18 @@
         },
         "public": {
           ".read": "((auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid) || (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())) && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
-          ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
+          ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
           ".validate": "newData.isString() && newData.val().length <= 60000"
         },
         "engine": {
           ".read": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
-          ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
+          ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
           ".validate": "newData.isString() && newData.val().length <= 200000"
         },
         "private": {
-          ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid",
+          ".write": "auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
           "$uid": {
-            ".read": "auth != null && $uid === auth.uid && (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())",
+            ".read": "auth != null && $uid === auth.uid && (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists()) && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000",
             ".validate": "newData.isString() && newData.val().length <= 20000 && (data.exists() || root.child('rooms/' + $code).child('players/' + $uid).exists())"
           }
         },
@@ -123,7 +123,7 @@
             ".write": "auth != null && $uid === auth.uid && (((auth != null && root.child('rooms/' + $code).child('meta/host').val() === auth.uid) || (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())) && root.child('rooms/' + $code).child('meta/createdAt').val() > now - 86400000) && (auth != null && root.child('rooms/' + $code).child('players/' + auth.uid).exists())",
             ".validate": "newData.hasChildren(['k', 'v'])",
             "k": {
-              ".validate": "newData.isNumber()"
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000000000"
             },
             "v": {
               ".validate": "newData.isString() && newData.val().length <= 300"

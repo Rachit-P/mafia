@@ -37,15 +37,23 @@ async function accessToken(key) {
   return (await r.json()).access_token;
 }
 
+// Where the database is, and the headers that open it. Null when there is no project yet.
+export async function connect() {
+  const emulator = process.env.FIREBASE_DATABASE_EMULATOR_HOST;
+  if (emulator) return { url: (path) => `http://${emulator}/${path}.json?ns=${process.env.EMULATOR_NS || 'demo-mafia-default-rtdb'}`, headers: { authorization: 'Bearer owner' } };
+  if (!firebaseConfig.apiKey) return null;
+  const origin = databaseHost(firebaseConfig), token = await accessToken(readKey(process.env.FIREBASE_SERVICE_ACCOUNT, firebaseConfig.projectId));
+  return { url: (path) => `${origin}/${path}.json`, headers: { authorization: `Bearer ${token}` } };
+}
+
 async function main(mode) {
   if (!Object.hasOwn(FILES, mode || '')) throw new Error('Usage: rtdb-power.mjs offline|online');
-  const emulator = process.env.FIREBASE_DATABASE_EMULATOR_HOST;
-  if (!emulator && !firebaseConfig.apiKey) {
+  const db = await connect();
+  if (!db) {
     console.log('No Firebase project in public/firebase-config.js yet, so there is no database to switch. Only the website will change.');
     return;
   }
-  const url = emulator ? `http://${emulator}/.settings/rules.json?ns=${process.env.EMULATOR_NS || 'demo-mafia-default-rtdb'}` : `${databaseHost(firebaseConfig)}/.settings/rules.json`;
-  const headers = { authorization: `Bearer ${emulator ? 'owner' : await accessToken(readKey(process.env.FIREBASE_SERVICE_ACCOUNT, firebaseConfig.projectId))}` };
+  const url = db.url('.settings/rules'), headers = db.headers;
   const wanted = JSON.parse(readFileSync(new URL('../' + FILES[mode], import.meta.url), 'utf8'));
   const read = async () => {
     const r = await fetch(url, { headers });

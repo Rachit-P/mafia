@@ -107,14 +107,14 @@ async function boot() {
 
 // ---------- rooms ----------
 function myName() {
-  const n = $('name').value.replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().replace(/\s+/g, ' ').slice(0, 20);
+  const n = $('name').value.trim() && cleanName($('name').value);   // the database refuses anything less tidy
   if (!n) { toast('Enter your name first.'); $('name').focus(); return null; }
   store.set('name', n);
   return n;
 }
 // One of these at a time: two quick taps must not open two tables or join while opening.
 const once = (f) => async () => { if (busy) return toast('Still working on that\u2026'); busy = true; try { await f(); } finally { busy = false; } };
-const makePin = () => String(Math.floor(secure() * 10000)).padStart(4, '0');
+const makePin = () => String(Math.floor(secure() * 1e6)).padStart(6, '0');
 const createRoom = once(async () => {
   const name = myName(); if (!name) return;
   try {
@@ -141,7 +141,7 @@ const joinRoom = once(async () => {
     if (!m) return toast('No table with that code. Check it with the narrator.');
     if (m.host === me || (await get(ref(db, `rooms/${c}/players/${me}`))).exists()) return enter(c, m);
     const guess = $('pin').value.trim();
-    if (!/^[0-9]{4}$/.test(guess)) { toast('Enter the 4-digit PIN from the narrator.'); $('pin').focus(); return; }
+    if (!/^[0-9]{4}([0-9]{2})?$/.test(guess)) { toast('Enter the 6-digit PIN from the host.'); $('pin').focus(); return; }
     try { await set(ref(db, `limits/${me}/join`), { at: serverTimestamp(), room: c, pin: guess }); } catch { return toast('One try every 5 seconds. Wait a moment.'); }
     for (let i = 0; ; i++) {                  // the door takes one person a second, so a crowd may need a few goes
       try { await update(ref(db, `rooms/${c}`), { [`requests/${me}`]: name, lastRequest: serverTimestamp() }); break; } catch {
@@ -438,7 +438,7 @@ const home = () => [
   h('label', {}, 'Your name', h('input', { id: 'name', maxlength: '20', autocomplete: 'nickname', value: store.get('name') })),
   h('div', { class: 'stack rule' },
     h('label', {}, 'Table code', h('input', { id: 'code', class: 'code', maxlength: '5', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', value: linkCode() })),
-    h('label', {}, 'PIN', h('input', { id: 'pin', class: 'code', maxlength: '4', inputmode: 'numeric', autocomplete: 'off' })),
+    h('label', {}, 'PIN', h('input', { id: 'pin', class: 'code', maxlength: '6', inputmode: 'numeric', autocomplete: 'off' })),
     btn('Join the table', joinRoom, 'main')),
   h('div', { class: 'stack rule' },
     h('h2', {}, 'Or open your own'),

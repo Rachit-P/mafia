@@ -136,3 +136,26 @@ test('the host can change the PIN, which shuts out anyone holding the old one', 
   await yes(guess('zed', '1234')); await no(ask('zed'));
   await admin('limits', null); await yes(guess('zed', '9999')); await yes(ask('zed'));
 });
+test('after a day a table can only be closed: no writes, no cards, even for its host', async () => {
+  await seed(Date.now() - 25 * 3600e3);
+  for (const [p, v] of [['public', '{}'], ['engine', '{}'], ['private/ann', '{}'], ['players/bot-1', 'Lucky'], ['banned/ann', true], ['pin', '123456']]) await no(put('nan', `${R}/${p}`, v));
+  await no(read('ann', `${R}/private/ann`));
+  await yes(put('nan', R, null));
+});
+test('names are visible characters only, and PINs are 4 or 6 digits', async () => {
+  for (const n of ['   ', ' Cat', 'Cat ', 'C\u00adat', 'Cat\u3164', 'Cat\u00a0', '\u2800']) await no(put('nan', `${R}/players/cat`, n));
+  for (const n of ['C', 'Cat Two', '\u0930\u091a\u093f\u0924', 'Zo\u00eb']) await yes(put('nan', `${R}/players/cat`, n));
+  for (const p of ['12345', '1234567', '12345a']) await no(put('nan', `${R}/pin`, p));
+  await yes(put('nan', `${R}/pin`, '123456'));
+  await no(put('ann', `${R}/input/ann`, { k: 1e300, v: 'x' })); await yes(put('ann', `${R}/input/ann`, { k: Date.now(), v: 'x' }));
+});
+test('tidying deletes only old tables and what pointed at them', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const host = process.env.FIREBASE_DATABASE_EMULATOR_HOST || '127.0.0.1:9000', ns = 'tidy-test', url = `http://${host}/.json?ns=${ns}`, h = { authorization: 'Bearer owner' }, t = Date.now(), H = 3600e3;
+  const table = (age) => ({ meta: { host: 'x', name: 'X', createdAt: t - age * H } });
+  await fetch(url, { method: 'PUT', headers: h, body: JSON.stringify({ rooms: { AAAAA: table(1), BBBBB: table(47), CCCCC: table(49) }, hostOf: { a: 'AAAAA', c: 'CCCCC', d: 'DDDDD' }, limits: { a: { room: t }, c: { room: t - 49 * H, join: { at: t - 30 * H } } }, config: { creationLocked: false } }) });
+  const out = execFileSync('node', ['scripts/rtdb-tidy.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8', env: { ...process.env, FIREBASE_DATABASE_EMULATOR_HOST: host, EMULATOR_NS: ns } });
+  const left = await (await fetch(url, { headers: h })).json(), keys = (o) => Object.keys(o).join();
+  const got = [keys(left.rooms), keys(left.hostOf), keys(left.limits), keys(left)].join('|');
+  if (got !== 'AAAAA,BBBBB|a|a|config,hostOf,limits,rooms') throw new Error(got + out);
+});

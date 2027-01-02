@@ -52,7 +52,7 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 
 // ---------- state ----------
 let db, me, code = null, unsubs = [], offset = 0;
-let screen = 'home';                       // home | wait | room | msg
+let screen = 'connecting';                 // connecting | home | wait | room | msg
 let visit = 0;                             // goes up on every arrival or exit, so late replies to an old visit are dropped
 let busy = false;                          // opening or joining a table
 let shown = 0;                             // the step on screen, which can lag `pub` while a finger is down
@@ -60,7 +60,15 @@ let message = '';
 let pin = '';                             // narrator only
 let meta = null, players = {}, presence = {}, requests = {}, pub = null, priv = null;
 let sent = {}, ballot = [], asking = null, peek = false;  // my latest choice, half-filled ballot, card held up
-let engine = null, lastPublish = 0, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
+let engine = null, retryAt = 0, lastPublish = 0, lastRev = -1, lastPriv = {}, inputs = {}, releaseLock = null, hosting = false;
+// What the database connection is doing. Everything that needs it asks these, rather than hoping.
+let online = false;
+let lost = false;                          // offline for long enough to tell people
+let lostTimer;
+let sending = 0, unsent = 0;               // the host's updates not yet confirmed, and since when
+// The referee holds the game while nobody can hear it. Phones can take a minute to admit the signal has gone,
+// so an update that isn't confirmed within five seconds counts too.
+const cutOff = () => !online || (unsent > 0 && Date.now() - unsent > 5000);
 let clockKnown;
 const clockReady = new Promise((r) => { clockKnown = r; });
 const now = () => Math.floor(Date.now() + offset);
@@ -86,23 +94,41 @@ function start() {
   }
   onValue(ref(db, '.info/serverTimeOffset'), (s) => { offset = s.val() || 0; });
   // The offset reads 0 until the first connection, so only trust the clock after that.
-  onValue(ref(db, '.info/connected'), (s) => { if (s.val()) clockKnown(); });
+  onValue(ref(db, '.info/connected'), (s) => {
+    online = s.val() === true;
+    clearTimeout(lostTimer);
+    if (online) { lost = false; clockKnown(); } else lostTimer = setTimeout(() => { lost = true; render(); }, 1500);
+    render();
+  });
   onAuthStateChanged(auth, (u) => { if (u && u.uid !== me) { me = u.uid; boot(); } });
   signInAnonymously(auth).catch((e) => { console.error(e); screen = 'msg'; message = 'Couldn\u2019t connect. Check your connection, then reload.'; render(); });
 }
 
 const linkCode = () => { const c = (new URLSearchParams(location.search).get('room') || '').toUpperCase(); return /^[A-HJKMNP-Z]{5}$/.test(c) ? c : ''; };
+const denied = (e) => /permission/i.test(String(e && (e.code || e.message)));
 async function boot() {
   const c = linkCode() || store.get('room');
-  if (c) {
+  while (c) {                                // no answer isn't a "no": only a real answer sends anyone to the front page
     try {
+      await clockReady;
       const m = (await get(ref(db, `rooms/${c}/meta`))).val();
       if (m && m.host === me) return enter(c, m);
       if (m && (await get(ref(db, `rooms/${c}/players/${me}`))).exists()) return enter(c, m);
       if (m && (await get(ref(db, `rooms/${c}/requests/${me}`))).exists()) return wait(c, m);
-    } catch (e) { console.error(e); }
+      break;
+    } catch (e) {
+      console.error(e);
+      if (denied(e)) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
   }
-  render();
+  screen = 'home'; render();
+}
+// A tap that needs the database gets a few seconds' grace, then a straight answer.
+async function reachable() {
+  for (let i = 0; i < 25; i++) { if (online) return true; await new Promise((r) => setTimeout(r, 200)); }
+  toast('No connection right now. Try again when you have signal.');
+  return false;
 }
 
 // ---------- rooms ----------
@@ -116,7 +142,7 @@ function myName() {
 const once = (f) => async () => { if (busy) return toast('Still working on that\u2026'); busy = true; try { await f(); } finally { busy = false; } };
 const makePin = () => String(Math.floor(secure() * 1e6)).padStart(6, '0');
 const createRoom = once(async () => {
-  const name = myName(); if (!name) return;
+  const name = myName(); if (!name || !(await reachable())) return;
   try {
     if ((await get(ref(db, 'config/creationLocked'))).val() === true) return toast('New tables are switched off right now.');
     const old = (await get(ref(db, `hostOf/${me}`))).val();
@@ -129,13 +155,13 @@ const createRoom = once(async () => {
       } catch (e) { if (i >= 3) throw e; continue; }
       // Playing by default. If this one write fails, the lobby can still seat them.
       await set(ref(db, `rooms/${c}/players/${me}`), name).catch(console.error);
-      return enter(c, { host: me, name });
+      return enter(c, { host: me, name, createdAt: now() });
     }
   } catch (e) { console.error(e); toast('Couldn\u2019t open a table. Wait half a minute and try again.'); }
 });
 const joinRoom = once(async () => {
-  const name = myName(); if (!name) return;
-  const c = $('code').value.trim().toUpperCase();
+  const name = myName(), c = $('code').value.trim().toUpperCase();
+  if (!name || !(await reachable())) return;
   try {
     const m = /^[A-HJKMNP-Z]{5}$/.test(c) && (await get(ref(db, `rooms/${c}/meta`))).val();
     if (!m) return toast('No table with that code. Check it with the narrator.');
@@ -169,18 +195,38 @@ function wait(c, m) {
     }
   }, closed));
 }
+// The database closes a table to everyone after a day. Say so, rather than let every write fail.
+const DAY_OLD = 'This table is a day old, so it has closed. Open a new one to keep playing.';
+const tooOld = () => online && !!meta && meta.createdAt < now() - 24 * 3600e3;
+let lastReturn = 0;
 function enter(c, m) {
   cleanup();
   const v = visit;
   code = c; meta = m; screen = 'room'; store.set('room', c);
-  const gone = () => { if (visit === v) leaveTo(isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.'); };
+  // Refused a read? Waking a phone can briefly look like that too, so ask before giving up the seat.
+  const gone = async (refused) => {
+    if (visit !== v) return;
+    if (refused && !tooOld() && Date.now() - lastReturn > 20000) {
+      try {
+        const still = (await get(ref(db, isHost() ? `rooms/${c}/meta` : `rooms/${c}/players/${me}`))).exists();
+        if (visit !== v) return;
+        if (still) { lastReturn = Date.now(); return enter(c, meta); }
+      } catch (e) { console.error(e); }
+      if (visit !== v) return;
+    }
+    leaveTo(tooOld() ? DAY_OLD : isHost() ? 'The table is closed.' : 'You\u2019re no longer at this table.');
+  };
   const on = (path, cb) => unsubs.push(onValue(at(path), (s) => { cb(s.val()); render(); }, gone));
   unsubs.push(onValue(ref(db, '.info/connected'), (s) => {
     if (!s.val()) return;
     onDisconnect(at(`presence/${me}`)).set(false).then(() => visit === v && set(at(`presence/${me}`), true)).catch(() => {});
   }));
-  unsubs.push(onValue(at('meta'), (s) => { if (!s.exists()) gone(); }, gone));
-  on('presence', (v) => { presence = v || {}; });
+  unsubs.push(onValue(at('meta'), (s) => { if (s.exists()) meta = s.val(); else gone(); }, gone));
+  on('presence', (v) => {
+    presence = v || {};
+    // A connection this phone dropped earlier can be tidied up late and mark us away. We're plainly here.
+    if (presence[me] === false && online) set(at(`presence/${me}`), true).catch(() => {});
+  });
   on('public', (v) => {
     const next = v ? parse(v) : null;
     if (!next || !pub || next.step !== pub.step) { ballot = []; sent = {}; asking = null; }
@@ -209,7 +255,7 @@ function cleanup() {
   for (const u of unsubs) u();
   unsubs = [];
   if (releaseLock) releaseLock();
-  releaseLock = null; hosting = false; engine = null; lastRev = -1; lastPriv = {}; inputs = {};
+  releaseLock = null; hosting = false; engine = null; retryAt = 0; lastRev = -1; lastPriv = {}; inputs = {};
   players = {}; presence = {}; requests = {}; pub = null; priv = null; sent = {}; ballot = []; asking = null; peek = false;
 }
 // Once you've left, the invite link goes from the address, and from the entry under an open guide.
@@ -280,7 +326,7 @@ function takeInputs() {
   if (Date.now() - lastPublish >= 300) publish();   // the ticker sends the rest, so spamming taps can't flood the table
 }
 function publish() {
-  if (!engine || engine.g.rev === lastRev) return;
+  if (!engine || engine.g.rev === lastRev || Date.now() < retryAt) return;
   lastRev = engine.g.rev; lastPublish = Date.now();
   const u = { public: JSON.stringify(engine.publicView()), engine: JSON.stringify(engine.g) };
   if (engine.g.order.includes(me)) { priv = parse(JSON.stringify(engine.privateView(me))); settle(); }
@@ -289,11 +335,23 @@ function publish() {
     const s = JSON.stringify(engine.privateView(id));
     if (lastPriv[id] !== s) { lastPriv[id] = s; u[`private/${id}`] = s; }
   }
-  update(ref(db, `rooms/${code}`), u).catch((e) => { lastRev = -1; lastPriv = {}; fail(e); });
+  const v = visit;
+  sending++; unsent = unsent || Date.now();
+  update(ref(db, `rooms/${code}`), u)
+    .catch((e) => { if (visit === v) { lastRev = -1; lastPriv = {}; retryAt = Date.now() + 3000; fail(e); } })
+    .finally(() => { sending--; unsent = sending ? Date.now() : 0; });
   render();                                   // private picks change the narrator's view only
 }
+let held = false;
 ticker.onmessage = () => {
-  if (hosting && engine) {
+  if (screen === 'room' && tooOld()) {
+    const c = code;
+    if (isHost()) { remove(ref(db, `rooms/${c}`)).catch(console.error); remove(ref(db, `hostOf/${me}`)).catch(console.error); }
+    return leaveTo(DAY_OLD);
+  }
+  if (held !== (hosting && !!engine && cutOff())) { held = !held; render(); }
+  // While held nothing ticks. The engine sees the gap afterwards and gives everybody that time back.
+  if (hosting && engine && !held) {
     engine.tick(now());
     takeInputs();                             // again: a choice made while paused or offline still counts
     runBots(engine, now());
@@ -302,7 +360,7 @@ ticker.onmessage = () => {
   }
   drawClock();
 };
-const narrate = (f) => () => { if (!engine || shown !== engine.g.step) return; f(engine, now()); publish(); };
+const narrate = (f) => () => { if (!engine || shown !== engine.g.step) return; if (cutOff()) return toast('You\u2019re offline. The game waits until you\u2019re back.'); f(engine, now()); publish(); };
 function deal() {
   if (!hosting || engine) return;
   const list = Object.entries(players).map(([id, name]) => ({ id, name }));
@@ -365,6 +423,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && lo
 // record is the truth, so a choice the host refused or voided never stays lit on screen.
 function current() {
   if (!pub || shown !== pub.step) { toast('Too late. The game has moved on.'); render(); return false; }
+  if (!online) { toast('You\u2019re offline. Try again when you\u2019re back.'); return false; }
   if (pub.paused) { toast('The game is paused.'); return false; }
   return true;
 }
@@ -407,12 +466,13 @@ function render() {
   document.body.dataset.time = time;
   document.body.dataset.uid = me || '';
   const away = hostAway();
-  $('banner').hidden = !away && !(pub && pub.paused && screen === 'room');
-  $('banner').textContent = away ? `${meta.name} stepped away. The game waits for them.` : 'The game is paused.';
+  const mine = (screen === 'room' || screen === 'wait') && (lost || held);
+  $('banner').hidden = !mine && !away && !(pub && pub.paused && screen === 'room');
+  $('banner').textContent = mine ? `You\u2019re offline. ${meta && isHost() ? 'The game waits until you\u2019re back.' : 'Trying to reconnect\u2026'}` : away ? `${meta.name} stepped away. The game waits for them.` : 'The game is paused.';
   const typing = { name: $('name') && $('name').value, code: $('code') && $('code').value, pin: $('pin') && $('pin').value };
   const open = [...document.querySelectorAll('details[open]')].map((d) => d.id);
   const focus = document.activeElement && document.activeElement.dataset.f;
-  const view = { home, wait: waiting, msg, room }[screen]();
+  const view = { connecting, home, wait: waiting, msg, room }[screen]();
   $('app').replaceChildren(...view.flat(9).filter(Boolean));
   for (const id of ['name', 'code', 'pin']) if ($(id) && typing[id]) $(id).value = typing[id];
   for (const id of open) if ($(id)) $(id).open = true;
@@ -432,6 +492,7 @@ function drawClock() {
   }
 }
 
+const connecting = () => [p('lede', lost ? 'Connecting\u2026 This is taking a while, so check your signal.' : 'Shuffling\u2026')];
 const home = () => [
   h('h1', {}, 'Mafia'),
   p('lede', 'A game of deception, and of figuring out who is deceiving you. Get everyone on a call, or around a table, with a browser each.'),
@@ -742,7 +803,7 @@ function markGuide() {
   if (!$('guide').open) return;
   const game = screen === 'room' && pub, step = game && (pub.phase === 'verdict' ? 'vote' : pub.phase), turn = game && myTurn();
   for (const li of document.querySelectorAll('#guide [data-step]')) if (li.dataset.step === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
-  const text = screen === 'msg' ? message : !game ? '' : hostAway() ? 'The host stepped away.' : pub.paused ? 'The game is paused.' : turn ? 'It\u2019s your turn.' : title();
+  const text = screen === 'msg' ? message : !game ? '' : lost || held ? 'You\u2019re offline.' : hostAway() ? 'The host stepped away.' : pub.paused ? 'The game is paused.' : turn ? 'It\u2019s your turn.' : title();
   if ($('guide-now').textContent !== text) $('guide-now').textContent = text;
   $('guide-now').classList.toggle('turn', !!turn);
   $('guide-clock').hidden = !game || !pub.deadline;
